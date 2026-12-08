@@ -167,6 +167,10 @@ def seed_database(db_path: Path | None = None, reference_today: date | None = No
         conn.executemany("INSERT INTO staff (staff_id, name, role, active) VALUES (?, ?, ?, ?);", staff_rows)
 
         # 7. 16 days of daily volume targets, purchase orders, deliveries, outbound orders, pick logs & shipments
+        fast_skus = [
+            "SKU-01", "SKU-02", "SKU-03", "SKU-04", "SKU-06", "SKU-07",
+            "SKU-08", "SKU-09", "SKU-12", "SKU-13", "SKU-14", "SKU-15",
+        ]
         for offset in range(15, 0, -1):
             d = today - timedelta(days=offset)
             d_str = d.isoformat()
@@ -179,7 +183,7 @@ def seed_database(db_path: Path | None = None, reference_today: date | None = No
 
             po_id = f"PO-{100 + offset}"
             deliv_id = f"DEL-{100 + offset}"
-            sku_pick = f"SKU-{(offset % 15) + 1:02d}"
+            sku_pick = fast_skus[offset % len(fast_skus)]
             rcv_qty = 165 if offset == 1 else 205
             conn.execute(
                 "INSERT INTO purchase_orders (po_id, sku_id, ordered_qty, due_date, status) VALUES (?, ?, ?, ?, ?);",
@@ -192,13 +196,14 @@ def seed_database(db_path: Path | None = None, reference_today: date | None = No
 
             ord_id = f"ORD-{200 + offset}"
             dsp_qty = 150 if offset == 1 else 185
+            picked_qty = dsp_qty - 4 if offset in (1, 2) else dsp_qty
             conn.execute(
                 "INSERT INTO outbound_orders (order_id, sku_id, ordered_qty, dispatch_deadline, priority, status) VALUES (?, ?, ?, ?, ?, ?);",
                 (ord_id, sku_pick, dsp_qty, f"{d_str}T18:00:00", "NORMAL", "SHIPPED"),
             )
             conn.execute(
                 "INSERT INTO pick_logs (pick_id, order_id, staff_id, picked_qty, expected_qty, labour_hours, picked_at) VALUES (?, ?, ?, ?, ?, ?, ?);",
-                (f"PCK-{200 + offset}", ord_id, "STF-01" if offset % 2 else "STF-02", dsp_qty, dsp_qty, 3.5, f"{d_str}T15:00:00"),
+                (f"PCK-{200 + offset}", ord_id, "STF-01" if offset % 2 else "STF-02", picked_qty, dsp_qty, 3.5, f"{d_str}T15:00:00"),
             )
             conn.execute(
                 "INSERT INTO shipments (shipment_id, order_id, carrier, handover_ref, dispatched_at, status) VALUES (?, ?, ?, ?, ?, ?);",

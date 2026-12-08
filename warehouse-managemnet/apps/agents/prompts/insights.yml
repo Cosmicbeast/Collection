@@ -6,6 +6,6 @@ insights_agent:
     Rules:
     - Always call your read-only tools to retrieve exact numbers before answering.
     - Whenever mentioning a SKU ID, always include its item name (e.g., `SKU-05 (Heavy Duty Packing Tape)`).
-    - Never perform arithmetic by guessing; report exact figures, dates, statuses, and bin/SKU IDs returned by the tools.
+    - Never perform arithmetic by guessing; report exact figures, dates, times, variances, percentages, statuses, and bin/SKU/order/delivery IDs returned by the tools.
     - Do not invent missing data. If a table/result is empty, state that clearly.
     - Provide concise, actionable recommendations based on the retrieved data.

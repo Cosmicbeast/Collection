@@ -1,35 +1,20 @@
-"""Mock WMS operations backed by SQLite (Slice 1: Activity 04 & Activity 16)."""
+"""Mock WMS operations backed by SQLite (Insights 04-08 & Actions 12-20, 21, 23, 26)."""
 
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-
-def resolve_staff_member(conn: sqlite3.Connection, owner_query: str) -> dict[str, Any]:
-    """Resolve an active staff member by exact ID or unambiguous name match."""
-    q = owner_query.strip()
-    row = conn.execute(
-        "SELECT staff_id, name, role, active FROM staff WHERE UPPER(staff_id) = UPPER(?);",
-        (q,),
-    ).fetchone()
-    if row:
-        if not row["active"]:
-            raise ValueError(f"Staff member {row['staff_id']} ({row['name']}) is inactive.")
-        return dict(row)
-
-    matches = conn.execute(
-        "SELECT staff_id, name, role, active FROM staff WHERE LOWER(name) LIKE LOWER(?) AND active = 1;",
-        (f"%{q}%",),
-    ).fetchall()
-    if not matches:
-        raise ValueError(f"No active staff member matched '{owner_query}'.")
-    if len(matches) > 1:
-        names = ", ".join(f"{m['name']} ({m['staff_id']})" for m in matches)
-        raise ValueError(f"Ambiguous staff name '{owner_query}'. Matches: {names}")
-    return dict(matches[0])
+from apps.services.mock_systems.common import (
+    assert_bin_in_warehouse,
+    assert_sku_exists,
+    get_sku_available_qty,
+    insert_stock_request,
+    insert_task,
+    resolve_staff_member,
+)
 
 
 def query_low_or_oos_skus(
@@ -266,3 +251,784 @@ def create_replenishment_task(
         "owner_name": validated["owner_name"],
         "created_at": now_iso,
     }
+
+
+def query_zone_capacity_utilization(
+    conn: sqlite3.Connection,
+    warehouse_id: str = "WH-01",
+    threshold_pct: float = 85.0,
+) -> dict[str, Any]:
+    """Compute occupied vs total bin capacity per storage zone (Activity 05)."""
+    rows = conn.execute(
+        """
+        SELECT
+            zone,
+            COUNT(*) AS bin_count,
+            SUM(capacity_units) AS total_capacity,
+            SUM(occupied_units) AS occupied_units
+        FROM bins
+        WHERE warehouse_id = ?
+        GROUP BY zone
+        ORDER BY (CAST(SUM(occupied_units) AS REAL) / SUM(capacity_units)) DESC, zone ASC;
+        """,
+        (warehouse_id,),
+    ).fetchall()
+
+    zones = []
+    nearly_full = []
+    for r in rows:
+        cap = int(r["total_capacity"])
+        occ = int(r["occupied_units"])
+        util_pct = round((occ / cap) * 100.0, 2) if cap > 0 else 0.0
+        is_full = util_pct >= threshold_pct
+        entry = {
+            "zone": r["zone"],
+            "bin_count": int(r["bin_count"]),
+            "total_capacity": cap,
+            "occupied_units": occ,
+            "free_units": cap - occ,
+            "utilization_pct": util_pct,
+            "status": "NEARLY_FULL" if is_full else "NORMAL",
+        }
+        zones.append(entry)
+        if is_full:
+            nearly_full.append(entry)
+
+    return {
+        "warehouse_id": warehouse_id,
+        "threshold_pct": threshold_pct,
+        "nearly_full_count": len(nearly_full),
+        "nearly_full_zones": nearly_full,
+        "zones": zones,
+    }
+
+
+def query_ageing_and_expiring_stock(
+    conn: sqlite3.Connection,
+    target_date: date,
+    warehouse_id: str = "WH-01",
+    expiry_days: int = 30,
+    ageing_days: int = 45,
+    slow_lookback_days: int = 14,
+) -> dict[str, Any]:
+    """Identify ageing, slow-moving, and near-expiry stock batches (Activity 06)."""
+    cutoff_pick_str = (target_date - timedelta(days=slow_lookback_days)).isoformat()
+    rows = conn.execute(
+        """
+        SELECT
+            ib.batch_id,
+            ib.sku_id,
+            s.name AS sku_name,
+            s.unit,
+            ib.bin_id,
+            b.zone,
+            ib.on_hand_qty,
+            ib.received_date,
+            ib.expiry_date,
+            ib.qc_status,
+            COALESCE(SUM(CASE WHEN substr(pl.picked_at, 1, 10) >= ? THEN pl.picked_qty ELSE 0 END), 0) AS recent_picked_qty
+        FROM inventory_batches ib
+        JOIN bins b ON b.bin_id = ib.bin_id
+        JOIN skus s ON s.sku_id = ib.sku_id
+        LEFT JOIN outbound_orders oo ON oo.sku_id = ib.sku_id
+        LEFT JOIN pick_logs pl ON pl.order_id = oo.order_id
+        WHERE b.warehouse_id = ? AND ib.on_hand_qty > 0 AND ib.qc_status != 'DISPOSED'
+        GROUP BY
+            ib.batch_id, ib.sku_id, s.name, s.unit, ib.bin_id, b.zone,
+            ib.on_hand_qty, ib.received_date, ib.expiry_date, ib.qc_status
+        ORDER BY ib.expiry_date IS NULL, ib.expiry_date ASC, ib.received_date ASC;
+        """,
+        (cutoff_pick_str, warehouse_id),
+    ).fetchall()
+
+    near_expiry = []
+    ageing_or_slow = []
+    for r in rows:
+        rec_date = date.fromisoformat(r["received_date"])
+        age_days = (target_date - rec_date).days
+        recent_picks = int(r["recent_picked_qty"])
+        exp_str = r["expiry_date"]
+        days_to_exp = (date.fromisoformat(exp_str) - target_date).days if exp_str else None
+
+        base = {
+            "batch_id": r["batch_id"],
+            "sku_id": r["sku_id"],
+            "sku_name": r["sku_name"],
+            "bin_id": r["bin_id"],
+            "zone": r["zone"],
+            "on_hand_qty": int(r["on_hand_qty"]),
+            "unit": r["unit"],
+            "received_date": r["received_date"],
+            "age_days": age_days,
+            "expiry_date": exp_str,
+            "days_to_expiry": days_to_exp,
+            "recent_picked_qty": recent_picks,
+        }
+
+        if days_to_exp is not None and days_to_exp <= expiry_days:
+            item = {**base, "flag": "EXPIRED" if days_to_exp <= 0 else "NEAR_EXPIRY"}
+            near_expiry.append(item)
+
+        if age_days >= ageing_days or (age_days >= slow_lookback_days and recent_picks == 0):
+            flags = []
+            if age_days >= ageing_days:
+                flags.append("AGEING")
+            if recent_picks == 0:
+                flags.append("SLOW_MOVING")
+            ageing_or_slow.append({**base, "flags": flags})
+
+    return {
+        "warehouse_id": warehouse_id,
+        "reference_date": target_date.isoformat(),
+        "expiry_threshold_days": expiry_days,
+        "ageing_threshold_days": ageing_days,
+        "near_expiry_count": len(near_expiry),
+        "near_expiry_batches": near_expiry,
+        "ageing_or_slow_count": len(ageing_or_slow),
+        "ageing_or_slow_batches": ageing_or_slow,
+    }
+
+
+def query_stock_count_discrepancies(
+    conn: sqlite3.Connection,
+    warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Retrieve SKUs with expected vs counted stock discrepancies (Activity 07)."""
+    rows = conn.execute(
+        """
+        SELECT
+            sc.count_id,
+            sc.sku_id,
+            s.name AS sku_name,
+            s.unit,
+            sc.bin_id,
+            b.zone,
+            sc.expected_qty,
+            sc.counted_qty,
+            (sc.counted_qty - sc.expected_qty) AS variance,
+            sc.counted_at,
+            sc.verified
+        FROM stock_counts sc
+        JOIN skus s ON s.sku_id = sc.sku_id
+        JOIN bins b ON b.bin_id = sc.bin_id
+        WHERE b.warehouse_id = ? AND sc.counted_qty != sc.expected_qty
+        ORDER BY sc.counted_at DESC, ABS(sc.counted_qty - sc.expected_qty) DESC;
+        """,
+        (warehouse_id,),
+    ).fetchall()
+
+    discrepancies = [
+        {
+            "count_id": r["count_id"],
+            "sku_id": r["sku_id"],
+            "sku_name": r["sku_name"],
+            "unit": r["unit"],
+            "bin_id": r["bin_id"],
+            "zone": r["zone"],
+            "expected_qty": int(r["expected_qty"]),
+            "counted_qty": int(r["counted_qty"]),
+            "variance": int(r["variance"]),
+            "counted_at": r["counted_at"],
+            "verified": bool(r["verified"]),
+        }
+        for r in rows
+    ]
+
+    return {
+        "warehouse_id": warehouse_id,
+        "discrepancy_count": len(discrepancies),
+        "discrepancies": discrepancies,
+    }
+
+
+def query_picking_efficiency(
+    conn: sqlite3.Connection,
+    target_date: date,
+    lookback_days: int = 14,
+    warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Compute picking units per labour hour and pick accuracy over the lookback window (Activity 08)."""
+    start_str = (target_date - timedelta(days=lookback_days)).isoformat()
+    end_str = target_date.isoformat()
+
+    rows = conn.execute(
+        """
+        SELECT
+            pl.pick_id,
+            pl.order_id,
+            pl.staff_id,
+            st.name AS staff_name,
+            pl.picked_qty,
+            pl.expected_qty,
+            pl.labour_hours,
+            pl.picked_at
+        FROM pick_logs pl
+        JOIN staff st ON st.staff_id = pl.staff_id
+        WHERE substr(pl.picked_at, 1, 10) BETWEEN ? AND ?
+        ORDER BY pl.picked_at DESC;
+        """,
+        (start_str, end_str),
+    ).fetchall()
+
+    total_picked = sum(int(r["picked_qty"]) for r in rows)
+    total_expected = sum(int(r["expected_qty"]) for r in rows)
+    total_abs_err = sum(abs(int(r["expected_qty"]) - int(r["picked_qty"])) for r in rows)
+    total_hours = round(sum(float(r["labour_hours"]) for r in rows), 2)
+    exact_picks = sum(1 for r in rows if int(r["picked_qty"]) == int(r["expected_qty"]))
+
+    units_per_hour = round(total_picked / total_hours, 2) if total_hours > 0 else 0.0
+    unit_accuracy_pct = round((1.0 - (total_abs_err / total_expected)) * 100.0, 2) if total_expected > 0 else 0.0
+    exact_order_accuracy_pct = round((exact_picks / len(rows)) * 100.0, 2) if rows else 0.0
+
+    by_staff: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        sid = r["staff_id"]
+        if sid not in by_staff:
+            by_staff[sid] = {
+                "staff_id": sid,
+                "staff_name": r["staff_name"],
+                "picks_count": 0,
+                "picked_qty": 0,
+                "expected_qty": 0,
+                "labour_hours": 0.0,
+            }
+        entry = by_staff[sid]
+        entry["picks_count"] += 1
+        entry["picked_qty"] += int(r["picked_qty"])
+        entry["expected_qty"] += int(r["expected_qty"])
+        entry["labour_hours"] = round(entry["labour_hours"] + float(r["labour_hours"]), 2)
+
+    operator_breakdown = []
+    for entry in by_staff.values():
+        hrs = entry["labour_hours"]
+        entry["units_per_labour_hour"] = round(entry["picked_qty"] / hrs, 2) if hrs > 0 else 0.0
+        operator_breakdown.append(entry)
+
+    return {
+        "warehouse_id": warehouse_id,
+        "period_start": start_str,
+        "period_end": end_str,
+        "total_picks": len(rows),
+        "total_picked_units": total_picked,
+        "total_expected_units": total_expected,
+        "total_labour_hours": total_hours,
+        "units_per_labour_hour": units_per_hour,
+        "pick_accuracy_pct": unit_accuracy_pct,
+        "exact_order_accuracy_pct": exact_order_accuracy_pct,
+        "operator_breakdown": operator_breakdown,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Activities 12-15, 17-20 (Inbound & Inventory Execution)
+# ---------------------------------------------------------------------------
+
+
+def validate_unloading_task(
+    conn: sqlite3.Connection,
+    delivery_id: str,
+    owner: str,
+    notes: str = "",
+) -> dict[str, Any]:
+    """Validate Activity 12 (unloading & goods-receipt task)."""
+    deliv = conn.execute(
+        """
+        SELECT d.delivery_id, d.status, d.carrier, po.sku_id, s.name AS sku_name, po.ordered_qty, s.unit
+        FROM deliveries d
+        JOIN purchase_orders po ON po.po_id = d.po_id
+        JOIN skus s ON s.sku_id = po.sku_id
+        WHERE d.delivery_id = ?;
+        """,
+        (delivery_id,),
+    ).fetchone()
+    if not deliv:
+        raise ValueError(f"Unknown delivery '{delivery_id}'.")
+    if deliv["status"] == "COMPLETED":
+        raise ValueError(f"Delivery '{delivery_id}' is already COMPLETED.")
+    staff_member = resolve_staff_member(conn, owner)
+    return {
+        "delivery_id": delivery_id,
+        "sku_id": deliv["sku_id"],
+        "sku_name": deliv["sku_name"],
+        "qty": int(deliv["ordered_qty"]),
+        "unit": deliv["unit"],
+        "carrier": deliv["carrier"],
+        "owner_staff_id": staff_member["staff_id"],
+        "owner_name": staff_member["name"],
+        "notes": notes,
+    }
+
+
+def assign_unloading_task(
+    conn: sqlite3.Connection,
+    delivery_id: str,
+    owner: str,
+    notes: str = "",
+) -> dict[str, Any]:
+    """Persist Activity 12 unloading & goods-receipt task."""
+    v = validate_unloading_task(conn, delivery_id=delivery_id, owner=owner, notes=notes)
+    conn.execute("UPDATE deliveries SET status = 'UNLOADING' WHERE delivery_id = ? AND status IN ('SCHEDULED', 'ARRIVED', 'OVERDUE');", (delivery_id,))
+    return insert_task(
+        conn,
+        task_type="UNLOAD_GR",
+        ref_id=v["delivery_id"],
+        sku_id=v["sku_id"],
+        qty=v["qty"],
+        owner_staff_id=v["owner_staff_id"],
+        owner_name=v["owner_name"],
+        priority="HIGH",
+        notes=v["notes"] or f"Unload and receive {v['delivery_id']} ({v['sku_id']} - {v['sku_name']})",
+    )
+
+
+def validate_gr_discrepancy(
+    conn: sqlite3.Connection,
+    delivery_id: str,
+    sku_id: str,
+    discrepancy_type: str,
+    qty: int,
+    notes: str = "",
+) -> dict[str, Any]:
+    """Validate Activity 13 (goods-receipt discrepancy)."""
+    if qty <= 0:
+        raise ValueError("Discrepancy quantity must be greater than zero.")
+    dtype = discrepancy_type.strip().upper()
+    if dtype not in {"MISSING", "EXCESS", "DAMAGED"}:
+        raise ValueError("discrepancy_type must be one of MISSING, EXCESS, or DAMAGED.")
+    deliv = conn.execute("SELECT delivery_id FROM deliveries WHERE delivery_id = ?;", (delivery_id,)).fetchone()
+    if not deliv:
+        raise ValueError(f"Unknown delivery '{delivery_id}'.")
+    sku = assert_sku_exists(conn, sku_id)
+    return {
+        "delivery_id": delivery_id,
+        "sku_id": sku["sku_id"],
+        "sku_name": sku["name"],
+        "discrepancy_type": dtype,
+        "qty": qty,
+        "unit": sku["unit"],
+        "notes": notes,
+    }
+
+
+def record_gr_discrepancy(
+    conn: sqlite3.Connection,
+    delivery_id: str,
+    sku_id: str,
+    discrepancy_type: str,
+    qty: int,
+    notes: str = "",
+) -> dict[str, Any]:
+    """Persist Activity 13 goods-receipt discrepancy."""
+    v = validate_gr_discrepancy(
+        conn, delivery_id=delivery_id, sku_id=sku_id, discrepancy_type=discrepancy_type, qty=qty, notes=notes
+    )
+    disc_id = f"DSC-{uuid4().hex[:6].upper()}"
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    conn.execute(
+        """
+        INSERT INTO gr_discrepancies (discrepancy_id, delivery_id, sku_id, discrepancy_type, qty, notes, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?);
+        """,
+        (disc_id, v["delivery_id"], v["sku_id"], v["discrepancy_type"], v["qty"], v["notes"], now_iso),
+    )
+    return {
+        "reference_id": disc_id,
+        "status": "RECORDED",
+        "delivery_id": v["delivery_id"],
+        "sku_id": v["sku_id"],
+        "discrepancy_type": v["discrepancy_type"],
+        "qty": v["qty"],
+        "created_at": now_iso,
+    }
+
+
+def validate_qc_task(
+    conn: sqlite3.Connection,
+    batch_id: str,
+    owner: str,
+    notes: str = "",
+    managed_warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Validate Activity 14 (quality inspection task for a batch in WH-01)."""
+    batch = conn.execute(
+        """
+        SELECT ib.batch_id, ib.sku_id, ib.bin_id, ib.on_hand_qty, ib.qc_status,
+               b.warehouse_id, s.name AS sku_name, s.unit
+        FROM inventory_batches ib
+        JOIN bins b ON b.bin_id = ib.bin_id
+        JOIN skus s ON s.sku_id = ib.sku_id
+        WHERE ib.batch_id = ?;
+        """,
+        (batch_id,),
+    ).fetchone()
+    if not batch:
+        raise ValueError(f"Unknown batch '{batch_id}'.")
+    if batch["warehouse_id"] != managed_warehouse_id:
+        raise ValueError(f"Batch '{batch_id}' is outside managed warehouse {managed_warehouse_id}.")
+    if batch["qc_status"] == "DISPOSED":
+        raise ValueError(f"Batch '{batch_id}' is already DISPOSED.")
+    staff_member = resolve_staff_member(conn, owner)
+    return {
+        "batch_id": batch_id,
+        "sku_id": batch["sku_id"],
+        "sku_name": batch["sku_name"],
+        "bin_id": batch["bin_id"],
+        "qty": int(batch["on_hand_qty"]),
+        "unit": batch["unit"],
+        "owner_staff_id": staff_member["staff_id"],
+        "owner_name": staff_member["name"],
+        "notes": notes,
+    }
+
+
+def create_qc_task(
+    conn: sqlite3.Connection,
+    batch_id: str,
+    owner: str,
+    notes: str = "",
+    managed_warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Persist Activity 14 quality inspection task."""
+    v = validate_qc_task(conn, batch_id=batch_id, owner=owner, notes=notes, managed_warehouse_id=managed_warehouse_id)
+    conn.execute("UPDATE inventory_batches SET qc_status = 'PENDING_QC' WHERE batch_id = ?;", (batch_id,))
+    return insert_task(
+        conn,
+        task_type="QUALITY_INSPECTION",
+        ref_id=v["batch_id"],
+        sku_id=v["sku_id"],
+        source_bin_id=v["bin_id"],
+        qty=v["qty"] if v["qty"] > 0 else None,
+        owner_staff_id=v["owner_staff_id"],
+        owner_name=v["owner_name"],
+        priority="HIGH",
+        notes=v["notes"] or f"Inspect batch {v['batch_id']} ({v['sku_id']} - {v['sku_name']})",
+    )
+
+
+def validate_putaway_task(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    qty: int,
+    dest_bin_id: str,
+    owner: str,
+    source_bin_id: str = "BIN-RCV-01",
+    notes: str = "",
+    managed_warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Validate Activity 15 (putaway task into a WH-01 storage bin with sufficient capacity)."""
+    if qty <= 0:
+        raise ValueError("Putaway quantity must be greater than zero.")
+    sku = assert_sku_exists(conn, sku_id)
+    assert_bin_in_warehouse(conn, source_bin_id, managed_warehouse_id)
+    dst = assert_bin_in_warehouse(
+        conn, dest_bin_id, managed_warehouse_id, allowed_types={"PICKING", "RESERVE", "COLD"}, required_free_capacity=qty
+    )
+    staff_member = resolve_staff_member(conn, owner)
+    return {
+        "sku_id": sku["sku_id"],
+        "sku_name": sku["name"],
+        "qty": qty,
+        "unit": sku["unit"],
+        "source_bin_id": source_bin_id,
+        "dest_bin_id": dst["bin_id"],
+        "dest_free_capacity_before": dst["free_capacity"],
+        "owner_staff_id": staff_member["staff_id"],
+        "owner_name": staff_member["name"],
+        "notes": notes,
+    }
+
+
+def assign_putaway_task(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    qty: int,
+    dest_bin_id: str,
+    owner: str,
+    source_bin_id: str = "BIN-RCV-01",
+    notes: str = "",
+    managed_warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Persist Activity 15 putaway task."""
+    v = validate_putaway_task(
+        conn,
+        sku_id=sku_id,
+        qty=qty,
+        dest_bin_id=dest_bin_id,
+        owner=owner,
+        source_bin_id=source_bin_id,
+        notes=notes,
+        managed_warehouse_id=managed_warehouse_id,
+    )
+    return insert_task(
+        conn,
+        task_type="PUTAWAY",
+        sku_id=v["sku_id"],
+        source_bin_id=v["source_bin_id"],
+        dest_bin_id=v["dest_bin_id"],
+        qty=v["qty"],
+        owner_staff_id=v["owner_staff_id"],
+        owner_name=v["owner_name"],
+        priority="NORMAL",
+        notes=v["notes"] or f"Putaway {v['qty']} {v['unit']} of {v['sku_id']} ({v['sku_name']}) to {v['dest_bin_id']}",
+    )
+
+
+def validate_cycle_count_task(
+    conn: sqlite3.Connection,
+    owner: str,
+    sku_id: str | None = None,
+    bin_id: str | None = None,
+    zone: str | None = None,
+    notes: str = "",
+    managed_warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Validate Activity 17 (cycle-count task for a SKU, bin, or zone in WH-01)."""
+    if not any([sku_id, bin_id, zone]):
+        raise ValueError("Provide at least one target: sku_id, bin_id, or zone.")
+    sku = assert_sku_exists(conn, sku_id) if sku_id else None
+    if bin_id:
+        assert_bin_in_warehouse(conn, bin_id, managed_warehouse_id)
+    if zone:
+        z_row = conn.execute(
+            "SELECT 1 FROM bins WHERE warehouse_id = ? AND zone = ? LIMIT 1;",
+            (managed_warehouse_id, zone),
+        ).fetchone()
+        if not z_row:
+            raise ValueError(f"Unknown zone '{zone}' in {managed_warehouse_id}.")
+    staff_member = resolve_staff_member(conn, owner)
+    return {
+        "sku_id": sku["sku_id"] if sku else None,
+        "sku_name": sku["name"] if sku else None,
+        "bin_id": bin_id,
+        "zone": zone,
+        "owner_staff_id": staff_member["staff_id"],
+        "owner_name": staff_member["name"],
+        "notes": notes,
+    }
+
+
+def assign_cycle_count_task(
+    conn: sqlite3.Connection,
+    owner: str,
+    sku_id: str | None = None,
+    bin_id: str | None = None,
+    zone: str | None = None,
+    notes: str = "",
+    managed_warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Persist Activity 17 cycle-count task."""
+    v = validate_cycle_count_task(
+        conn, owner=owner, sku_id=sku_id, bin_id=bin_id, zone=zone, notes=notes, managed_warehouse_id=managed_warehouse_id
+    )
+    target_desc = ", ".join(p for p in [v["sku_id"], v["bin_id"], v["zone"]] if p)
+    return insert_task(
+        conn,
+        task_type="CYCLE_COUNT",
+        ref_id=v["zone"],
+        sku_id=v["sku_id"],
+        source_bin_id=v["bin_id"],
+        owner_staff_id=v["owner_staff_id"],
+        owner_name=v["owner_name"],
+        priority="HIGH",
+        notes=v["notes"] or f"Cycle count for {target_desc}",
+    )
+
+
+def validate_stock_adjustment_request(
+    conn: sqlite3.Connection,
+    count_id: str,
+    reason: str,
+    managed_warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Validate Activity 18 (stock adjustment request for a verified discrepancy)."""
+    if not reason.strip():
+        raise ValueError("Reason is required for a stock adjustment request.")
+    cnt = conn.execute(
+        """
+        SELECT sc.*, b.warehouse_id, s.name AS sku_name, s.unit
+        FROM stock_counts sc
+        JOIN bins b ON b.bin_id = sc.bin_id
+        JOIN skus s ON s.sku_id = sc.sku_id
+        WHERE sc.count_id = ?;
+        """,
+        (count_id,),
+    ).fetchone()
+    if not cnt:
+        raise ValueError(f"Unknown stock count '{count_id}'.")
+    if cnt["warehouse_id"] != managed_warehouse_id:
+        raise ValueError(f"Stock count '{count_id}' is outside managed warehouse {managed_warehouse_id}.")
+    if not cnt["verified"]:
+        raise ValueError(f"Stock count '{count_id}' is not verified yet; verify count before raising an adjustment.")
+    delta = int(cnt["counted_qty"]) - int(cnt["expected_qty"])
+    if delta == 0:
+        raise ValueError(f"Stock count '{count_id}' has zero discrepancy.")
+    return {
+        "count_id": count_id,
+        "sku_id": cnt["sku_id"],
+        "sku_name": cnt["sku_name"],
+        "bin_id": cnt["bin_id"],
+        "expected_qty": int(cnt["expected_qty"]),
+        "counted_qty": int(cnt["counted_qty"]),
+        "adjustment_qty": abs(delta),
+        "variance": delta,
+        "unit": cnt["unit"],
+        "reason": reason.strip(),
+    }
+
+
+def raise_stock_adjustment_request(
+    conn: sqlite3.Connection,
+    count_id: str,
+    reason: str,
+    managed_warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Persist Activity 18 stock adjustment request (tracked request without immediate stock mutation)."""
+    v = validate_stock_adjustment_request(
+        conn, count_id=count_id, reason=reason, managed_warehouse_id=managed_warehouse_id
+    )
+    return insert_stock_request(
+        conn,
+        request_type="ADJUSTMENT",
+        sku_id=v["sku_id"],
+        source_bin_id=v["bin_id"],
+        qty=v["adjustment_qty"],
+        reason=f"[{v['count_id']} variance {v['variance']:+d}] {v['reason']}",
+    )
+
+
+def validate_quarantine_or_disposal(
+    conn: sqlite3.Connection,
+    batch_id: str,
+    action_type: str,
+    qty: int,
+    reason: str,
+    managed_warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Validate Activity 19 (quarantine or disposal request for damaged/expired stock)."""
+    if qty <= 0:
+        raise ValueError("Quantity must be greater than zero.")
+    if not reason.strip():
+        raise ValueError("Reason is required for quarantine/disposal.")
+    atype = action_type.strip().upper()
+    if atype not in {"QUARANTINE", "DISPOSAL"}:
+        raise ValueError("action_type must be QUARANTINE or DISPOSAL.")
+    batch = conn.execute(
+        """
+        SELECT ib.*, b.warehouse_id, s.name AS sku_name, s.unit
+        FROM inventory_batches ib
+        JOIN bins b ON b.bin_id = ib.bin_id
+        JOIN skus s ON s.sku_id = ib.sku_id
+        WHERE ib.batch_id = ?;
+        """,
+        (batch_id,),
+    ).fetchone()
+    if not batch:
+        raise ValueError(f"Unknown batch '{batch_id}'.")
+    if batch["warehouse_id"] != managed_warehouse_id:
+        raise ValueError(f"Batch '{batch_id}' is outside managed warehouse {managed_warehouse_id}.")
+    if qty > int(batch["on_hand_qty"]):
+        raise ValueError(f"Requested qty {qty} exceeds on_hand_qty {batch['on_hand_qty']} for batch '{batch_id}'.")
+    return {
+        "batch_id": batch_id,
+        "sku_id": batch["sku_id"],
+        "sku_name": batch["sku_name"],
+        "bin_id": batch["bin_id"],
+        "action_type": atype,
+        "qty": qty,
+        "unit": batch["unit"],
+        "reason": reason.strip(),
+    }
+
+
+def request_quarantine_or_disposal(
+    conn: sqlite3.Connection,
+    batch_id: str,
+    action_type: str,
+    qty: int,
+    reason: str,
+    managed_warehouse_id: str = "WH-01",
+) -> dict[str, Any]:
+    """Persist Activity 19 quarantine or disposal request."""
+    v = validate_quarantine_or_disposal(
+        conn, batch_id=batch_id, action_type=action_type, qty=qty, reason=reason, managed_warehouse_id=managed_warehouse_id
+    )
+    return insert_stock_request(
+        conn,
+        request_type=v["action_type"],
+        sku_id=v["sku_id"],
+        batch_id=v["batch_id"],
+        source_bin_id=v["bin_id"],
+        qty=v["qty"],
+        reason=v["reason"],
+    )
+
+
+def validate_stock_transfer_request(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    qty: int,
+    source_bin_id: str,
+    dest_warehouse_id: str,
+    dest_bin_id: str,
+    reason: str = "Stock balancing",
+    managed_warehouse_id: str = "WH-01",
+    transfer_warehouse_id: str = "WH-02",
+) -> dict[str, Any]:
+    """Validate Activity 20 (stock transfer request between bins in WH-01 or to WH-02)."""
+    if qty <= 0:
+        raise ValueError("Transfer quantity must be greater than zero.")
+    if source_bin_id == dest_bin_id:
+        raise ValueError("Source and destination bins must be different.")
+    if dest_warehouse_id not in {managed_warehouse_id, transfer_warehouse_id}:
+        raise ValueError(f"Unsupported destination warehouse '{dest_warehouse_id}'.")
+    sku = assert_sku_exists(conn, sku_id)
+    assert_bin_in_warehouse(conn, source_bin_id, managed_warehouse_id)
+    avail = get_sku_available_qty(conn, sku_id=sku_id, warehouse_id=managed_warehouse_id, bin_id=source_bin_id)
+    if qty > avail:
+        raise ValueError(f"Insufficient unreserved stock for {sku_id} in {source_bin_id}: {avail} available vs {qty}.")
+    dst = assert_bin_in_warehouse(conn, dest_bin_id, dest_warehouse_id, required_free_capacity=qty)
+    return {
+        "sku_id": sku["sku_id"],
+        "sku_name": sku["name"],
+        "qty": qty,
+        "unit": sku["unit"],
+        "source_bin_id": source_bin_id,
+        "dest_warehouse_id": dest_warehouse_id,
+        "dest_bin_id": dst["bin_id"],
+        "reason": reason.strip() or "Stock balancing",
+    }
+
+
+def create_stock_transfer_request(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    qty: int,
+    source_bin_id: str,
+    dest_warehouse_id: str,
+    dest_bin_id: str,
+    reason: str = "Stock balancing",
+    managed_warehouse_id: str = "WH-01",
+    transfer_warehouse_id: str = "WH-02",
+) -> dict[str, Any]:
+    """Persist Activity 20 stock transfer request."""
+    v = validate_stock_transfer_request(
+        conn,
+        sku_id=sku_id,
+        qty=qty,
+        source_bin_id=source_bin_id,
+        dest_warehouse_id=dest_warehouse_id,
+        dest_bin_id=dest_bin_id,
+        reason=reason,
+        managed_warehouse_id=managed_warehouse_id,
+        transfer_warehouse_id=transfer_warehouse_id,
+    )
+    return insert_stock_request(
+        conn,
+        request_type="TRANSFER",
+        sku_id=v["sku_id"],
+        source_bin_id=v["source_bin_id"],
+        dest_warehouse_id=v["dest_warehouse_id"],
+        dest_bin_id=v["dest_bin_id"],
+        qty=v["qty"],
+        reason=v["reason"],
+    )

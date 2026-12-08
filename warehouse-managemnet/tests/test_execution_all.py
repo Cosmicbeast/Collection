@@ -1,0 +1,360 @@
+"""Comprehensive deterministic tests for all 20 execution actions (11-30) and safety gates."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.runnables import RunnableLambda
+
+from apps.agents.graph import WarehouseCopilotGraph
+from apps.agents.models.schemas import CoordinatorResponse
+from apps.agents.tools.execution_registry import ALL_EXECUTION_TOOLS
+from apps.agents.tools.guardrails import ToolExecutionError
+from apps.agents.tools.inbound_tools import (
+    assign_unloading_task_tool,
+    create_qc_task_tool,
+    record_gr_discrepancy_tool,
+    schedule_inbound_dock_tool,
+)
+from apps.agents.tools.inventory_tools import (
+    assign_cycle_count_task_tool,
+    assign_putaway_task_tool,
+    create_replenishment_task_tool,
+    create_stock_transfer_tool,
+    raise_stock_adjustment_tool,
+    request_quarantine_or_disposal_tool,
+)
+from apps.agents.tools.ops_desk_tools import (
+    raise_maintenance_safety_ticket_tool,
+    reassign_or_cover_shift_tool,
+    send_daily_summary_tool,
+    update_task_or_ticket_tool,
+)
+from apps.agents.tools.outbound_tools import (
+    assign_packing_task_tool,
+    create_picking_task_tool,
+    create_return_inspection_tool,
+    record_shipment_handover_tool,
+    reprioritize_order_tool,
+    schedule_dispatch_loading_tool,
+)
+from apps.helpers.config import get_settings
+from apps.services.stores.sqlite_db.database import get_db_connection
+from apps.services.stores.sqlite_db.seed import seed_database
+
+REF_TODAY = date(2026, 12, 8)
+
+
+@pytest.fixture()
+def isolated_exec_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    db_path = tmp_path / "warehouse.db"
+    cp_path = tmp_path / "checkpoints.db"
+    monkeypatch.setenv("DB_PATH", str(db_path))
+    monkeypatch.setenv("CHECKPOINT_DB_PATH", str(cp_path))
+    monkeypatch.setenv("DEMO_TODAY", REF_TODAY.isoformat())
+    monkeypatch.setenv("SIMULATE_TOOL_FAILURE", "false")
+    get_settings.cache_clear()
+
+    seed_database(db_path=db_path, reference_today=REF_TODAY)
+    yield db_path, cp_path
+    get_settings.cache_clear()
+
+
+def test_all_20_execution_tools_registered() -> None:
+    assert len(ALL_EXECUTION_TOOLS) == 20
+
+
+def test_11_to_14_inbound_actions_and_validations(isolated_exec_db: tuple[Path, Path]) -> None:
+    db_path, _ = isolated_exec_db
+
+    # 11: Schedule inbound dock + reject overlap
+    r11 = schedule_inbound_dock_tool.invoke(
+        {
+            "delivery_id": "DEL-TODAY-1",
+            "dock_id": "DOCK-IN-01",
+            "slot_start": "2026-12-08T10:00:00",
+            "slot_end": "2026-12-08T11:00:00",
+        }
+    )
+    assert r11["reference_id"].startswith("APT-")
+    assert r11["status"] == "SCHEDULED"
+
+    with pytest.raises(ToolExecutionError, match="already has appointment"):
+        schedule_inbound_dock_tool.invoke(
+            {
+                "delivery_id": "DEL-TODAY-2",
+                "dock_id": "DOCK-IN-01",
+                "slot_start": "2026-12-08T10:30:00",
+                "slot_end": "2026-12-08T11:30:00",
+            }
+        )
+
+    # 12: Assign unloading task
+    r12 = assign_unloading_task_tool.invoke({"delivery_id": "DEL-TODAY-1", "owner": "Ravi"})
+    assert r12["reference_id"].startswith("TASK-")
+    assert r12["task_type"] == "UNLOAD_GR"
+
+    # 13: Record GR discrepancy
+    r13 = record_gr_discrepancy_tool.invoke(
+        {"delivery_id": "DEL-TODAY-1", "sku_id": "SKU-01", "discrepancy_type": "DAMAGED", "qty": 3, "notes": "Wet box"}
+    )
+    assert r13["reference_id"].startswith("DSC-")
+    assert r13["status"] == "RECORDED"
+
+    # 14: Create QC task
+    r14 = create_qc_task_tool.invoke({"batch_id": "BAT-001", "owner": "Meera"})
+    assert r14["reference_id"].startswith("TASK-")
+    assert r14["task_type"] == "QUALITY_INSPECTION"
+
+    with get_db_connection(db_path) as conn:
+        assert conn.execute("SELECT qc_status FROM inventory_batches WHERE batch_id = 'BAT-001';").fetchone()[0] == "PENDING_QC"
+
+
+def test_15_to_20_inventory_actions_and_wh02_transfer_scope(isolated_exec_db: tuple[Path, Path]) -> None:
+    db_path, _ = isolated_exec_db
+
+    # 15: Putaway
+    r15 = assign_putaway_task_tool.invoke(
+        {"sku_id": "SKU-01", "qty": 10, "dest_bin_id": "BIN-PK-01", "owner": "Anita"}
+    )
+    assert r15["task_type"] == "PUTAWAY"
+
+    # 16: Replenishment
+    r16 = create_replenishment_task_tool.invoke(
+        {"sku_id": "SKU-02", "qty": 15, "source_bin_id": "BIN-RES-01", "dest_bin_id": "BIN-PK-02", "owner": "Ravi"}
+    )
+    assert r16["task_type"] == "REPLENISHMENT"
+
+    # 17: Cycle count
+    r17 = assign_cycle_count_task_tool.invoke({"owner": "Meera", "zone": "Z-RES"})
+    assert r17["task_type"] == "CYCLE_COUNT"
+
+    # 18: Stock adjustment request (verified CNT-001 works; unverified CNT-002 rejected)
+    with pytest.raises(ToolExecutionError, match="not verified"):
+        raise_stock_adjustment_tool.invoke({"count_id": "CNT-002", "reason": "Test unverified"})
+
+    r18 = raise_stock_adjustment_tool.invoke({"count_id": "CNT-001", "reason": "Verified physical recount"})
+    assert r18["reference_id"].startswith("REQ-")
+    assert r18["request_type"] == "ADJUSTMENT"
+    assert r18["status"] == "SUBMITTED"
+
+    # 19: Quarantine/disposal request
+    r19 = request_quarantine_or_disposal_tool.invoke(
+        {"batch_id": "BAT-018", "action_type": "QUARANTINE", "qty": 10, "reason": "Near expiry hold"}
+    )
+    assert r19["request_type"] == "QUARANTINE"
+
+    # 20: Stock transfer to WH-02 allowed; sourcing from WH-02 blocked
+    r20 = create_stock_transfer_tool.invoke(
+        {
+            "sku_id": "SKU-02",
+            "qty": 20,
+            "source_bin_id": "BIN-RES-01",
+            "dest_warehouse_id": "WH-02",
+            "dest_bin_id": "BIN-WH2-01",
+            "reason": "Relieve Z-RES capacity",
+        }
+    )
+    assert r20["request_type"] == "TRANSFER"
+    assert r20["dest_warehouse_id"] == "WH-02"
+
+    with pytest.raises(ToolExecutionError, match="outside WH-01"):
+        create_stock_transfer_tool.invoke(
+            {
+                "sku_id": "SKU-04",
+                "qty": 5,
+                "source_bin_id": "BIN-WH2-01",
+                "dest_warehouse_id": "WH-01",
+                "dest_bin_id": "BIN-PK-04",
+            }
+        )
+
+    with get_db_connection(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM stock_requests;").fetchone()[0] == 3
+
+
+def test_21_to_26_outbound_actions(isolated_exec_db: tuple[Path, Path]) -> None:
+    db_path, _ = isolated_exec_db
+
+    # 21: Picking task (ORD-RISK-1 has OOS SKU-05 -> fails; ORD-RISK-2 has stock -> succeeds)
+    with pytest.raises(ToolExecutionError, match="Insufficient available stock"):
+        create_picking_task_tool.invoke({"order_id": "ORD-RISK-1", "owner": "Vikram"})
+
+    r21 = create_picking_task_tool.invoke({"order_id": "ORD-RISK-2", "owner": "Vikram"})
+    assert r21["task_type"] == "PICKING"
+
+    # 22: Reprioritize order
+    r22 = reprioritize_order_tool.invoke({"order_id": "ORD-RISK-1", "priority": "URGENT", "reason": "VIP customer"})
+    assert r22["priority"] == "URGENT"
+
+    # 23: Packing task
+    r23 = assign_packing_task_tool.invoke({"order_id": "ORD-RISK-2", "owner": "Neha"})
+    assert r23["task_type"] == "PACKING_VERIFICATION"
+
+    # 24: Dispatch dock slot + loading task
+    r24 = schedule_dispatch_loading_tool.invoke(
+        {
+            "order_id": "ORD-RISK-2",
+            "dock_id": "DOCK-OUT-01",
+            "slot_start": "2026-12-08T15:00:00",
+            "slot_end": "2026-12-08T16:00:00",
+            "owner": "Arjun",
+        }
+    )
+    assert r24["reference_id"].startswith("APT-")
+    assert r24["task_id"].startswith("TASK-")
+
+    # 25: Record shipment handover
+    r25 = record_shipment_handover_tool.invoke(
+        {"order_id": "ORD-RISK-2", "carrier": "BlueDart Air", "handover_ref": "BD-99881"}
+    )
+    assert r25["reference_id"].startswith("SHP-")
+    assert r25["status"] == "HANDED_OVER"
+
+    # 26: Return inspection & restocking task
+    r26 = create_return_inspection_tool.invoke(
+        {"sku_id": "SKU-03", "qty": 4, "return_ref": "RET-501", "owner": "Meera"}
+    )
+    assert r26["task_type"] == "RETURN_INSPECTION_RESTOCK"
+
+    with get_db_connection(db_path) as conn:
+        assert conn.execute("SELECT status FROM outbound_orders WHERE order_id = 'ORD-RISK-2';").fetchone()[0] == "SHIPPED"
+
+
+def test_27_to_30_ops_desk_and_summary(isolated_exec_db: tuple[Path, Path]) -> None:
+    db_path, _ = isolated_exec_db
+
+    # 27: Shift coverage
+    r27 = reassign_or_cover_shift_tool.invoke({"owner": "Neha", "shift_id": "SHF-A1", "notes": "Cover peak afternoon"})
+    assert r27["reference_id"].startswith("TASK-")
+    assert r27["action"] == "SHIFT_COVERAGE_ASSIGNED"
+
+    # 28: Maintenance/safety ticket
+    r28 = raise_maintenance_safety_ticket_tool.invoke(
+        {
+            "category": "SAFETY",
+            "zone_or_equipment": "Z-COLD / Forklift-2",
+            "description": "Wet floor near cold dock",
+            "priority": "URGENT",
+            "owner": "Karan",
+        }
+    )
+    assert r28["reference_id"].startswith("TKT-")
+    assert r28["status"] == "OPEN"
+
+    # 29: Update / escalate / close existing task or ticket
+    r29 = update_task_or_ticket_tool.invoke(
+        {"ref_id": r28["reference_id"], "status": "ESCALATED", "notes": "Needs safety sign-off", "owner": "Priya"}
+    )
+    assert r29["status"] == "ESCALATED"
+
+    # 30: Send mock daily summary
+    r30 = send_daily_summary_tool.invoke({"recipient": "Operations Manager"})
+    assert r30["reference_id"].startswith("NTF-")
+    assert r30["status"] == "SENT"
+    assert r30["metrics"]["inbound_overdue"] == 1
+
+    with get_db_connection(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM notifications;").fetchone()[0] == 1
+
+
+def test_hitl_universal_gate_reject_duplicate_and_tool_failure(
+    isolated_exec_db: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path, cp_path = isolated_exec_db
+
+    class TicketStubLLM(BaseChatModel):
+        @property
+        def _llm_type(self) -> str:
+            return "ticket-stub"
+
+        def _generate(self, messages: list[BaseMessage], stop: list[str] | None = None, **kwargs: Any) -> ChatResult:
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="stub"))])
+
+        def with_structured_output(self, schema: Any, **kwargs: Any):
+            return RunnableLambda(
+                lambda msgs: CoordinatorResponse(
+                    next_agent="execution_agent",
+                    plan=[{"agent": "execution_agent", "task": "Raise ticket"}],
+                    final_answer=False,
+                )
+            )
+
+        def bind_tools(self, tools: Any, **kwargs: Any):
+            def _resp(msgs: list[BaseMessage]) -> AIMessage:
+                last = msgs[-1]
+                if isinstance(last, ToolMessage):
+                    return AIMessage(content=f"RESULT: {last.content}")
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "call_tkt_1",
+                            "name": "raise_maintenance_safety_ticket_tool",
+                            "args": {
+                                "category": "MAINTENANCE",
+                                "zone_or_equipment": "DOCK-IN-01",
+                                "description": "Dock leveler hydraulic leak",
+                                "priority": "HIGH",
+                                "owner": "Karan",
+                            },
+                        }
+                    ],
+                )
+
+            return RunnableLambda(_resp)
+
+    graph = WarehouseCopilotGraph(llm=TicketStubLLM(), checkpoint_db_path=cp_path)
+    try:
+        # 1. Pauses at HITL for non-replenishment tool (proves universal HITL across 11-30)
+        res = graph.chat("tkt-thread-1", "Raise maintenance ticket for DOCK-IN-01")
+        assert res["status"] == "awaiting_approval"
+        assert "DOCK-IN-01" in res["pending_approval"]["summary"]
+
+        # 2. Reject leaves tickets unchanged
+        rej = graph.resume_hitl("tkt-thread-1", approved=False)
+        assert "unchanged" in rej["answer"].lower()
+        with get_db_connection(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM tickets;").fetchone()[0] == 0
+
+        # 3. Simulated tool failure on Approve never claims success
+        monkeypatch.setenv("SIMULATE_TOOL_FAILURE", "true")
+        get_settings.cache_clear()
+        res_fail = graph.chat("tkt-thread-2", "Raise maintenance ticket for DOCK-IN-01")
+        assert res_fail["status"] == "awaiting_approval"
+        app_fail = graph.resume_hitl("tkt-thread-2", approved=True)
+        payload_err = json.loads(app_fail["answer"].replace("RESULT: ", ""))
+        assert payload_err["status"] == "ERROR"
+        assert payload_err["persisted"] is False
+        with get_db_connection(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM tickets;").fetchone()[0] == 0
+
+        # 4. Normal Approve persists TKT-xxx
+        monkeypatch.setenv("SIMULATE_TOOL_FAILURE", "false")
+        get_settings.cache_clear()
+        res_ok = graph.chat("tkt-thread-3", "Raise maintenance ticket for DOCK-IN-01")
+        app_ok = graph.resume_hitl("tkt-thread-3", approved=True)
+        payload_ok = json.loads(app_ok["answer"].replace("RESULT: ", ""))
+        assert payload_ok["reference_id"].startswith("TKT-")
+        assert payload_ok["status"] == "OPEN"
+    finally:
+        graph.close()
+
+
+def test_audit_summary_endpoint(isolated_exec_db: tuple[Path, Path]) -> None:
+    from apps.api.app import app
+
+    send_daily_summary_tool.invoke({"recipient": "Operations Manager"})
+    client = TestClient(app)
+    res = client.get("/audit/summary")
+    assert res.status_code == 200
+    data = res.json()
+    assert len(data["notifications"]) == 1

@@ -61,3 +61,42 @@ uv run uvicorn apps.api.app:app --reload
 # 4. Terminal 2: Start Streamlit UI
 uv run streamlit run frontend/app.py
 ```
+
+
+---
+
+## 3. Slice 2 Study Notes — How the 10 Read-Only Insights (`01–10`) Work
+
+Notice how Slice 2 organized the 10 read-only questions cleanly by **business system** (instead of dumping 10 giant SQL queries into one file):
+
+1. **`apps/services/mock_systems/tms_hr.py`** (*Transport & Staff*)
+   - `query_inbound_deliveries_due_today` (**01**): Looks for today's or overdue inbound deliveries and joins any scheduled dock appointment.
+   - `query_shift_workload_balance` (**09**): Groups today's shifts (`MORNING`, `AFTERNOON`, `NIGHT`) and compares `assigned_hours` vs `capacity_hours`.
+
+2. **`apps/services/mock_systems/erp_oms.py`** (*Orders & Daily Targets*)
+   - `query_yesterday_volume_variance` (**02**): Compares `yesterday` (`DEMO_TODAY - 1`) in `daily_volume_targets` against actual received/dispatched quantities.
+   - `query_at_risk_outbound_orders` (**03**): Checks open outbound orders due today and attaches concrete reasons (`Insufficient available stock`, `still PENDING/PICKING`, `No outbound dispatch dock appointment`).
+
+3. **`apps/services/mock_systems/wms.py`** (*Warehouse Stock, Bins, Counts & Picks*)
+   - `query_low_or_oos_skus` (**04**): Finds OOS/below-min SKUs and low picking bins + reserve sources.
+   - `query_zone_capacity_utilization` (**05**): Groups `WH-01` bins by `zone` (`occupied_units / capacity_units * 100`), flagging `>= 85%`. *(Explicitly filters `warehouse_id = 'WH-01'` so `WH-02` never leaks into capacity numbers.)*
+   - `query_ageing_and_expiring_stock` (**06**): Computes batch age in days, days to `expiry_date` (`<= 30` days), and recent 14-day pick counts (`0` picks = `SLOW_MOVING`).
+   - `query_stock_count_discrepancies` (**07**): Finds `stock_counts` rows where `counted_qty != expected_qty`.
+   - `query_picking_efficiency` (**08**): Computes `units_per_labour_hour`, `pick_accuracy_pct`, `exact_order_accuracy_pct`, and per-operator breakdown from `pick_logs`.
+
+4. **`apps/services/mock_systems/service_desk.py`** (*Daily Triage*)
+   - `query_daily_priorities` (**10**): Calls `01, 03, 04, 05, 06, 07, 09` and sorts every real operational issue by severity (`CRITICAL` → `HIGH` → `MEDIUM`) so the AI never guesses what is most urgent.
+
+
+---
+
+## 4. Slices 3 & 4 Study Notes — How All 20 Actions (`11–30`) Stay Clean
+
+Instead of writing 20 separate approval workflows, every single write action shares **one pipeline**:
+
+1. **Shared DB Helpers (`apps/services/mock_systems/common.py`)**
+   - `resolve_staff_member`, `assert_sku_exists`, `assert_bin_in_warehouse`, `insert_task`, `insert_stock_request`, `validate_dock_slot`, and `book_dock_appointment` eliminate duplicate SQL across all 20 actions.
+2. **4 Domain Tool Files + 1 Central Registry (`apps/agents/tools/execution_registry.py`)**
+   - `inbound_tools.py` (`11–14`), `inventory_tools.py` (`15–20`), `outbound_tools.py` (`21–26`), `ops_desk_tools.py` (`27–30`) are merged into `ALL_EXECUTION_TOOLS`, `ALL_PREVIEW_VALIDATORS`, and `ALL_GUARDED_RUNNERS`.
+3. **Universal HITL Gate (`apps/agents/hitl/hitl_gate.py`)**
+   - Any action `11–30` picked by `ExecutionAgent` is pre-validated first, paused via `interrupt(ActionPreview)`, audited on **Reject** without touching business tables, and executed with an `idempotency_key` on **Approve**.

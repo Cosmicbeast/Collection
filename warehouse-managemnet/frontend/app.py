@@ -52,11 +52,28 @@ with st.sidebar:
         tasks = call_api("GET", "/audit/tasks?limit=10")
         if tasks:
             for t in tasks:
-                st.markdown(f"- **{t['task_id']}** `{t['task_type']}` ({t['status']}) — {t['sku_id']} x{t['qty']} → `{t['owner_staff_id']}`")
+                qty_txt = f" x{t['qty']}" if t.get("qty") else ""
+                sku_txt = t.get("sku_id") or t.get("ref_id") or "-"
+                st.markdown(f"- **{t['task_id']}** `{t['task_type']}` ({t['status']}) — {sku_txt}{qty_txt} → `{t.get('owner_staff_id') or '-'}`")
         else:
             st.caption("No tasks yet.")
     except Exception as exc:
         st.warning(f"API offline or unreachable: {exc}")
+
+    st.divider()
+    st.subheader("Requests, Docks, Tickets & Alerts")
+    try:
+        summary = call_api("GET", "/audit/summary?limit=5")
+        for req in summary.get("stock_requests", []):
+            st.caption(f"[REQ] {req['request_id']} {req['request_type']} {req['sku_id']} x{req['qty']} ({req['status']})")
+        for apt in summary.get("dock_appointments", []):
+            st.caption(f"[DOCK] {apt['appointment_id']} {apt['dock_id']} → {apt['ref_id']} ({apt['status']})")
+        for tkt in summary.get("tickets", []):
+            st.caption(f"[TKT] {tkt['ticket_id']} {tkt['category']} {tkt['zone_or_equipment']} ({tkt['status']})")
+        for ntf in summary.get("notifications", []):
+            st.caption(f"[ALERT] {ntf['notification_id']} → {ntf['recipient']} ({ntf['sent_at']})")
+    except Exception:
+        pass
 
     st.divider()
     st.subheader("Recent Audit Logs")

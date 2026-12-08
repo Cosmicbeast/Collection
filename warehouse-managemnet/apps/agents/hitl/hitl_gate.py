@@ -12,8 +12,8 @@ from langgraph.types import Command, interrupt
 
 from apps.agents.models.agents_state import AgentState
 from apps.agents.models.schemas import ActionPreview
+from apps.agents.tools.execution_registry import ALL_GUARDED_RUNNERS, ALL_PREVIEW_VALIDATORS
 from apps.agents.tools.guardrails import ToolExecutionError, record_rejected_action
-from apps.agents.tools.inventory_tools import GUARDED_RUNNERS, PREVIEW_VALIDATORS
 
 
 def _sanitize_last_ai_message(state: AgentState, note: str) -> list[AIMessage]:
@@ -34,7 +34,7 @@ def hitl_approval_gate(
         return Command(goto=END)
 
     tc = pending_calls[0]
-    validator = PREVIEW_VALIDATORS.get(tc.name)
+    validator = ALL_PREVIEW_VALIDATORS.get(tc.name)
     if not validator:
         return Command(
             update={
@@ -49,7 +49,7 @@ def hitl_approval_gate(
         )
 
     try:
-        validated = validator(tc.arguments)
+        summary, validated = validator(tc.arguments)
     except Exception as exc:
         # Validation failed before approval; let ExecutionAgent inform or clarify with the user.
         return Command(
@@ -69,11 +69,7 @@ def hitl_approval_gate(
     preview = ActionPreview(
         approval_id=approval_id,
         tool_name=tc.name,
-        summary=(
-            f"Create replenishment task: move {validated['qty']} {validated['unit']} of "
-            f"{validated['sku_id']} ({validated['sku_name']}) from {validated['source_bin_id']} "
-            f"to {validated['dest_bin_id']}, assigned to {validated['owner_name']} ({validated['owner_staff_id']})."
-        ),
+        summary=summary,
         details=validated,
         idempotency_key=idempotency_key,
     )
@@ -116,7 +112,7 @@ def execution_tools_node(state: AgentState) -> dict:
         return {"pending_preview": None}
 
     tc = pending_calls[0]
-    runner = GUARDED_RUNNERS.get(tc.name)
+    runner = ALL_GUARDED_RUNNERS.get(tc.name)
     if not runner:
         return {
             "messages": [

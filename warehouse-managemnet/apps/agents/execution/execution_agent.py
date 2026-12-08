@@ -8,18 +8,18 @@ from langchain_core.messages import AIMessage
 from apps.agents.message_utils import extract_text, project_messages_for_specialist
 from apps.agents.models.agents_state import AgentState
 from apps.agents.models.schemas import ToolCallSpec
-from apps.agents.tools.inventory_tools import EXECUTION_TOOLS
+from apps.agents.tools.execution_registry import ALL_EXECUTION_TOOLS
 from apps.helpers.config import get_settings
 from apps.helpers.prompt_management import load_prompt
 
-EXECUTION_TOOL_NAMES = {t.name for t in EXECUTION_TOOLS}
+EXECUTION_TOOL_NAMES = {t.name for t in ALL_EXECUTION_TOOLS}
 
 
 class ExecutionAgent:
     """Collects missing action details and emits tool calls routed through the HITL gate."""
 
     def __init__(self, llm: BaseChatModel) -> None:
-        self.llm_with_tools = llm.bind_tools(EXECUTION_TOOLS)
+        self.llm_with_tools = llm.bind_tools(ALL_EXECUTION_TOOLS)
 
     def __call__(self, state: AgentState) -> dict:
         settings = get_settings()
@@ -27,6 +27,7 @@ class ExecutionAgent:
             "execution.yml",
             "execution_agent",
             warehouse_id=settings.managed_warehouse_id,
+            today=settings.effective_today.isoformat(),
         )
         messages = project_messages_for_specialist(system_prompt, state.messages, EXECUTION_TOOL_NAMES)
         response: AIMessage = self.llm_with_tools.invoke(messages)
