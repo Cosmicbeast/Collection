@@ -97,10 +97,21 @@ def test_11_to_14_inbound_actions_and_validations(isolated_exec_db: tuple[Path, 
             }
         )
 
-    # 12: Assign unloading task
+    with pytest.raises(ToolExecutionError, match="already has an active dock booking"):
+        schedule_inbound_dock_tool.invoke(
+            {
+                "delivery_id": "DEL-TODAY-1",
+                "dock_id": "DOCK-IN-02",
+                "slot_start": "2026-12-08T12:00:00",
+                "slot_end": "2026-12-08T13:00:00",
+            }
+        )
+    # 12: Assign unloading task (with description & due_date)
     r12 = assign_unloading_task_tool.invoke({"delivery_id": "DEL-TODAY-1", "owner": "Ravi"})
     assert r12["reference_id"].startswith("TASK-")
     assert r12["task_type"] == "UNLOAD_GR"
+    assert r12["description"] != ""
+    assert r12["due_date"] == "2026-12-08"
 
     # 13: Record GR discrepancy
     r13 = record_gr_discrepancy_tool.invoke(
@@ -146,7 +157,12 @@ def test_15_to_20_inventory_actions_and_wh02_transfer_scope(isolated_exec_db: tu
     assert r18["request_type"] == "ADJUSTMENT"
     assert r18["status"] == "SUBMITTED"
 
-    # 19: Quarantine/disposal request
+    # 19: Quarantine/disposal request (reserved qty protected: BAT-018 has 35 on_hand, 5 reserved = 30 unreserved)
+    with pytest.raises(ToolExecutionError, match="exceeds unreserved available stock"):
+        request_quarantine_or_disposal_tool.invoke(
+            {"batch_id": "BAT-018", "action_type": "QUARANTINE", "qty": 35, "reason": "Exceeds unreserved"}
+        )
+
     r19 = request_quarantine_or_disposal_tool.invoke(
         {"batch_id": "BAT-018", "action_type": "QUARANTINE", "qty": 10, "reason": "Near expiry hold"}
     )
@@ -247,7 +263,19 @@ def test_21_to_26_outbound_actions(isolated_exec_db: tuple[Path, Path]) -> None:
 def test_27_to_30_ops_desk_and_summary(isolated_exec_db: tuple[Path, Path]) -> None:
     db_path, _ = isolated_exec_db
 
-    # 27: Shift coverage (by shift_id AND by shift_name)
+    # 27: Shift coverage (by shift_id AND by shift_name) + reject overloaded or ON_LEAVE operator
+    with pytest.raises(ToolExecutionError, match="already overloaded"):
+        reassign_or_cover_shift_tool.invoke({"owner": "Vikram", "shift_id": "SHF-N1", "notes": "Cannot assign overloaded"})
+
+    with get_db_connection(db_path) as conn:
+        conn.execute("UPDATE staff SET availability = 'ON_LEAVE' WHERE staff_id = 'STF-02';")
+    try:
+        with pytest.raises(ToolExecutionError, match="not available"):
+            reassign_or_cover_shift_tool.invoke({"owner": "Anita", "shift_id": "SHF-N1", "notes": "On leave check"})
+    finally:
+        with get_db_connection(db_path) as conn:
+            conn.execute("UPDATE staff SET availability = 'AVAILABLE' WHERE staff_id = 'STF-02';")
+
     r27 = reassign_or_cover_shift_tool.invoke({"owner": "Neha", "shift_id": "SHF-A1", "notes": "Cover peak afternoon"})
     assert r27["reference_id"].startswith("TASK-")
     assert r27["action"] == "SHIFT_COVERAGE_ASSIGNED"
@@ -256,7 +284,7 @@ def test_27_to_30_ops_desk_and_summary(isolated_exec_db: tuple[Path, Path]) -> N
     assert r27_by_name["shift_id"] == "SHF-N1"
     assert r27_by_name["action"] == "SHIFT_COVERAGE_ASSIGNED"
 
-    # 28: Maintenance/safety ticket
+    # 28: Maintenance/safety ticket with due_date
     r28 = raise_maintenance_safety_ticket_tool.invoke(
         {
             "category": "SAFETY",
@@ -264,16 +292,35 @@ def test_27_to_30_ops_desk_and_summary(isolated_exec_db: tuple[Path, Path]) -> N
             "description": "Wet floor near cold dock",
             "priority": "URGENT",
             "owner": "Karan",
+            "due_date": "2026-12-09",
         }
     )
     assert r28["reference_id"].startswith("TKT-")
     assert r28["status"] == "OPEN"
+    assert r28["due_date"] == "2026-12-09"
 
-    # 29: Update / escalate / close existing task or ticket
+    # 29: Update / escalate / close existing task or ticket preserving ticket description & updating notes column
     r29 = update_task_or_ticket_tool.invoke(
-        {"ref_id": r28["reference_id"], "status": "ESCALATED", "notes": "Needs safety sign-off", "owner": "Priya"}
+        {
+            "ref_id": r28["reference_id"],
+            "status": "ESCALATED",
+            "notes": "Needs safety sign-off",
+            "owner": "Priya",
+            "due_date": "2026-12-10",
+        }
     )
     assert r29["status"] == "ESCALATED"
+    assert r29["due_date"] == "2026-12-10"
+    assert r29["notes"] == "Needs safety sign-off"
+    with get_db_connection(db_path) as conn:
+        tk_row = conn.execute(
+            "SELECT description, notes, due_date, updated_at FROM tickets WHERE ticket_id = ?;",
+            (r28["reference_id"],),
+        ).fetchone()
+        assert tk_row["description"] == "Wet floor near cold dock"
+        assert tk_row["notes"] == "Needs safety sign-off"
+        assert tk_row["due_date"] == "2026-12-10"
+        assert tk_row["updated_at"] != ""
 
     # 30: Send mock daily summary
     r30 = send_daily_summary_tool.invoke({"recipient": "Operations Manager"})
@@ -388,6 +435,16 @@ def test_audit_summary_endpoint(isolated_exec_db: tuple[Path, Path]) -> None:
     assert wh["warehouse_id"] == "WH-01"
     assert len(wh["skus"]) == 20
     assert len(wh["staff"]) == 8
+    assert len(wh["purchase_orders"]) >= 17
+    assert len(wh["inventory_batches"]) >= 20
+    assert len(wh["stock_counts"]) == 2
+    assert len(wh["pick_logs"]) >= 14
+    assert len(wh["daily_volume_targets"]) == 16
+    assert wh["staff"][0]["availability"] == "AVAILABLE"
+
+    reset_res = client.post("/audit/reset-seed")
+    assert reset_res.status_code == 200
+    assert reset_res.json()["status"] == "reset"
 
 
 def test_coordinator_combines_insights_and_execution_in_one_request(

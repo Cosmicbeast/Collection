@@ -10,7 +10,8 @@
 | `GET /audit/tasks` | `?limit=50` | `list[TaskRow]` | Inspect persisted tasks |
 | `GET /audit/logs` | `?limit=50` | `list[AuditLogRow]` | Inspect read/approved/rejected/failed audit logs |
 | `GET /audit/summary` | `?limit=50` | `{"tasks", "stock_requests", "dock_appointments", "gr_discrepancies", "shipments", "tickets", "notifications", "audit_logs"}` | Inspect all persisted records and audit trail |
-| `GET /audit/warehouse` | — | `{"warehouse_id", "reference_date", "skus", "bins", "deliveries", "outbound_orders", "staff", "today_shifts"}` | Live WH-01 snapshot for UI KPIs and Explorer |
+| `GET /audit/warehouse` | — | `{"warehouse_id", "reference_date", "skus", "bins", "purchase_orders", "inventory_batches", "stock_counts", "pick_logs", "daily_volume_targets", "deliveries", "outbound_orders", "staff", "today_shifts"}` | Live WH-01 snapshot for UI KPIs and Explorer |
+| `POST /audit/reset-seed` | — | `{"status": "reset", "reference_date", "skus", "staff", "bins", "warehouses"}` | Re-seed synthetic 16-day DB relative to `effective_today` |
 
 ---
 
@@ -33,6 +34,7 @@ All 10 tools execute via `execute_guarded_read` (`AUTO_READ` audit log) and retu
 | `Lookup` | `list_warehouse_staff` | — | Active `staff[]` (`staff_id`, `name`, `role`) and `today_shifts[]` |
 | `Lookup` | `lookup_persisted_records_and_audit` | `reference_id?: str, limit=15` | Lookup any `TASK/TKT/REQ/APT/DSC/SHP/NTF` ID + recent `audit_logs[]` |
 | `Lookup` | `list_skus_and_bins` | — | All `skus[]`, stock balances, and `bins[]` across `WH-01`/`WH-02` |
+| `Lookup` | `list_orders_batches_and_logs` | `limit=25` | `purchase_orders[]`, `inventory_batches[]`, `stock_counts[]`, `pick_logs[]` |
 
 ---
 

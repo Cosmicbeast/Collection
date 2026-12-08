@@ -41,10 +41,11 @@ def assign_putaway_task_tool(
     owner: str,
     source_bin_id: str = "BIN-RCV-01",
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Activity 15: Assign a putaway task with SKU, quantity, and destination bin in WH-01."""
     return run_putaway_guarded(
-        sku_id=sku_id, qty=qty, dest_bin_id=dest_bin_id, owner=owner, source_bin_id=source_bin_id, notes=notes
+        sku_id=sku_id, qty=qty, dest_bin_id=dest_bin_id, owner=owner, source_bin_id=source_bin_id, notes=notes, due_date=due_date
     )
 
 
@@ -56,10 +57,11 @@ def create_replenishment_task_tool(
     dest_bin_id: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Activity 16: Create a replenishment task moving reserve stock to a picking bin in WH-01."""
     return run_replenishment_guarded(
-        sku_id=sku_id, qty=qty, source_bin_id=source_bin_id, dest_bin_id=dest_bin_id, owner=owner, notes=notes
+        sku_id=sku_id, qty=qty, source_bin_id=source_bin_id, dest_bin_id=dest_bin_id, owner=owner, notes=notes, due_date=due_date
     )
 
 
@@ -70,9 +72,10 @@ def assign_cycle_count_task_tool(
     bin_id: str | None = None,
     zone: str | None = None,
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Activity 17: Assign a cycle-count task for a SKU, bin, or zone in WH-01."""
-    return run_cycle_count_guarded(owner=owner, sku_id=sku_id, bin_id=bin_id, zone=zone, notes=notes)
+    return run_cycle_count_guarded(owner=owner, sku_id=sku_id, bin_id=bin_id, zone=zone, notes=notes, due_date=due_date)
 
 
 @tool(args_schema=StockAdjustmentInput)
@@ -140,11 +143,12 @@ def run_putaway_guarded(
     owner: str,
     source_bin_id: str = "BIN-RCV-01",
     notes: str = "",
+    due_date: str | None = None,
     idempotency_key: str | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
     settings = get_settings()
-    payload = {"sku_id": sku_id, "qty": qty, "dest_bin_id": dest_bin_id, "owner": owner, "source_bin_id": source_bin_id, "notes": notes}
+    payload = {"sku_id": sku_id, "qty": qty, "dest_bin_id": dest_bin_id, "owner": owner, "source_bin_id": source_bin_id, "notes": notes, "due_date": due_date}
     return execute_guarded_write(
         tool_name="assign_putaway_task_tool",
         agent_name="execution_agent",
@@ -182,11 +186,12 @@ def run_replenishment_guarded(
     dest_bin_id: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
     idempotency_key: str | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
     settings = get_settings()
-    payload = {"sku_id": sku_id, "qty": qty, "source_bin_id": source_bin_id, "dest_bin_id": dest_bin_id, "owner": owner, "notes": notes}
+    payload = {"sku_id": sku_id, "qty": qty, "source_bin_id": source_bin_id, "dest_bin_id": dest_bin_id, "owner": owner, "notes": notes, "due_date": due_date}
     return execute_guarded_write(
         tool_name="create_replenishment_task_tool",
         agent_name="execution_agent",
@@ -221,11 +226,12 @@ def run_cycle_count_guarded(
     bin_id: str | None = None,
     zone: str | None = None,
     notes: str = "",
+    due_date: str | None = None,
     idempotency_key: str | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
     settings = get_settings()
-    payload = {"owner": owner, "sku_id": sku_id, "bin_id": bin_id, "zone": zone, "notes": notes}
+    payload = {"owner": owner, "sku_id": sku_id, "bin_id": bin_id, "zone": zone, "notes": notes, "due_date": due_date}
     return execute_guarded_write(
         tool_name="assign_cycle_count_task_tool",
         agent_name="execution_agent",

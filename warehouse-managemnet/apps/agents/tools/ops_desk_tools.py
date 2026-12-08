@@ -35,9 +35,10 @@ def reassign_or_cover_shift_tool(
     task_id: str | None = None,
     shift_id: str | None = None,
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Activity 27: Request shift coverage or reassign an existing task to an available operator."""
-    return run_shift_coverage_guarded(owner=owner, task_id=task_id, shift_id=shift_id, notes=notes)
+    return run_shift_coverage_guarded(owner=owner, task_id=task_id, shift_id=shift_id, notes=notes, due_date=due_date)
 
 
 @tool(args_schema=MaintenanceSafetyTicketInput)
@@ -47,10 +48,12 @@ def raise_maintenance_safety_ticket_tool(
     description: str,
     priority: str = "HIGH",
     owner: str | None = None,
+    due_date: str | None = None,
+    notes: str = "",
 ) -> dict[str, Any]:
     """Activity 28: Raise a maintenance or safety ticket for equipment or a WH-01 zone."""
     return run_ticket_guarded(
-        category=category, zone_or_equipment=zone_or_equipment, description=description, priority=priority, owner=owner
+        category=category, zone_or_equipment=zone_or_equipment, description=description, priority=priority, owner=owner, due_date=due_date, notes=notes
     )
 
 
@@ -60,9 +63,10 @@ def update_task_or_ticket_tool(
     status: str,
     notes: str,
     owner: str | None = None,
+    due_date: str | None = None,
 ) -> dict[str, Any]:
-    """Activity 29: Update, close, or escalate an existing task (TASK-...) or ticket (TKT-...) with notes and owner."""
-    return run_update_task_ticket_guarded(ref_id=ref_id, status=status, notes=notes, owner=owner)
+    """Activity 29: Update, close, or escalate an existing task (TASK-...) or ticket (TKT-...) with notes, due date, and owner."""
+    return run_update_task_ticket_guarded(ref_id=ref_id, status=status, notes=notes, owner=owner, due_date=due_date)
 
 
 @tool(args_schema=DailySummaryInput)
@@ -87,10 +91,11 @@ def run_shift_coverage_guarded(
     task_id: str | None = None,
     shift_id: str | None = None,
     notes: str = "",
+    due_date: str | None = None,
     idempotency_key: str | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
-    payload = {"owner": owner, "task_id": task_id, "shift_id": shift_id, "notes": notes}
+    payload = {"owner": owner, "task_id": task_id, "shift_id": shift_id, "notes": notes, "due_date": due_date}
     return execute_guarded_write(
         tool_name="reassign_or_cover_shift_tool",
         agent_name="execution_agent",
@@ -112,11 +117,13 @@ def preview_ticket(arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             description=parsed.description,
             priority=parsed.priority,
             owner=parsed.owner,
+            due_date=parsed.due_date,
+            notes=parsed.notes,
             managed_warehouse_id=settings.managed_warehouse_id,
         )
     summary = (
         f"Raise {v['category']} ticket ({v['priority']}) for {v['zone_or_equipment']} "
-        f"[Owner: {v['owner_name']}]: {v['description']}"
+        f"[Owner: {v['owner_name']}, Due: {v['due_date']}]: {v['description']}"
     )
     return summary, v
 
@@ -127,6 +134,8 @@ def run_ticket_guarded(
     description: str,
     priority: str = "HIGH",
     owner: str | None = None,
+    due_date: str | None = None,
+    notes: str = "",
     idempotency_key: str | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
@@ -137,6 +146,8 @@ def run_ticket_guarded(
         "description": description,
         "priority": priority,
         "owner": owner,
+        "due_date": due_date,
+        "notes": notes,
     }
     return execute_guarded_write(
         tool_name="raise_maintenance_safety_ticket_tool",
@@ -154,7 +165,7 @@ def preview_update_task_ticket(arguments: dict[str, Any]) -> tuple[str, dict[str
     parsed = UpdateTaskTicketInput(**arguments)
     with get_db_connection() as conn:
         v = validate_task_or_ticket_update(
-            conn, ref_id=parsed.ref_id, status=parsed.status, notes=parsed.notes, owner=parsed.owner
+            conn, ref_id=parsed.ref_id, status=parsed.status, notes=parsed.notes, owner=parsed.owner, due_date=parsed.due_date
         )
     summary = f"Update {v['record_type']} {v['ref_id']} status ({v['old_status']} -> {v['new_status']}) with notes."
     return summary, v
@@ -165,10 +176,11 @@ def run_update_task_ticket_guarded(
     status: str,
     notes: str,
     owner: str | None = None,
+    due_date: str | None = None,
     idempotency_key: str | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
-    payload = {"ref_id": ref_id, "status": status, "notes": notes, "owner": owner}
+    payload = {"ref_id": ref_id, "status": status, "notes": notes, "owner": owner, "due_date": due_date}
     return execute_guarded_write(
         tool_name="update_task_or_ticket_tool",
         agent_name="execution_agent",

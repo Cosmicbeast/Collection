@@ -36,9 +36,9 @@ from apps.services.stores.sqlite_db.database import get_db_connection
 
 
 @tool(args_schema=PickingTaskInput)
-def create_picking_task_tool(order_id: str, owner: str, notes: str = "") -> dict[str, Any]:
+def create_picking_task_tool(order_id: str, owner: str, notes: str = "", due_date: str | None = None) -> dict[str, Any]:
     """Activity 21: Create a picking task for an outbound order and assign an operator."""
-    return run_picking_task_guarded(order_id=order_id, owner=owner, notes=notes)
+    return run_picking_task_guarded(order_id=order_id, owner=owner, notes=notes, due_date=due_date)
 
 
 @tool(args_schema=ReprioritizeOrderInput)
@@ -48,9 +48,9 @@ def reprioritize_order_tool(order_id: str, priority: str, reason: str = "") -> d
 
 
 @tool(args_schema=PackingTaskInput)
-def assign_packing_task_tool(order_id: str, owner: str, notes: str = "") -> dict[str, Any]:
+def assign_packing_task_tool(order_id: str, owner: str, notes: str = "", due_date: str | None = None) -> dict[str, Any]:
     """Activity 23: Assign a packing and shipment verification task for a picked order."""
-    return run_packing_task_guarded(order_id=order_id, owner=owner, notes=notes)
+    return run_packing_task_guarded(order_id=order_id, owner=owner, notes=notes, due_date=due_date)
 
 
 @tool(args_schema=DispatchDockInput)
@@ -61,10 +61,11 @@ def schedule_dispatch_loading_tool(
     slot_end: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Activity 24: Schedule a dispatch dock slot and vehicle loading task in WH-01."""
     return run_dispatch_loading_guarded(
-        order_id=order_id, dock_id=dock_id, slot_start=slot_start, slot_end=slot_end, owner=owner, notes=notes
+        order_id=order_id, dock_id=dock_id, slot_start=slot_start, slot_end=slot_end, owner=owner, notes=notes, due_date=due_date
     )
 
 
@@ -81,9 +82,10 @@ def create_return_inspection_tool(
     return_ref: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Activity 26: Create a return inspection and restocking task for returned goods."""
-    return run_return_inspection_guarded(sku_id=sku_id, qty=qty, return_ref=return_ref, owner=owner, notes=notes)
+    return run_return_inspection_guarded(sku_id=sku_id, qty=qty, return_ref=return_ref, owner=owner, notes=notes, due_date=due_date)
 
 
 def preview_picking_task(arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -101,10 +103,10 @@ def preview_picking_task(arguments: dict[str, Any]) -> tuple[str, dict[str, Any]
 
 
 def run_picking_task_guarded(
-    order_id: str, owner: str, notes: str = "", idempotency_key: str | None = None, trace_id: str = ""
+    order_id: str, owner: str, notes: str = "", due_date: str | None = None, idempotency_key: str | None = None, trace_id: str = ""
 ) -> dict[str, Any]:
     settings = get_settings()
-    payload = {"order_id": order_id, "owner": owner, "notes": notes}
+    payload = {"order_id": order_id, "owner": owner, "notes": notes, "due_date": due_date}
     return execute_guarded_write(
         tool_name="create_picking_task_tool",
         agent_name="execution_agent",
@@ -149,9 +151,9 @@ def preview_packing_task(arguments: dict[str, Any]) -> tuple[str, dict[str, Any]
 
 
 def run_packing_task_guarded(
-    order_id: str, owner: str, notes: str = "", idempotency_key: str | None = None, trace_id: str = ""
+    order_id: str, owner: str, notes: str = "", due_date: str | None = None, idempotency_key: str | None = None, trace_id: str = ""
 ) -> dict[str, Any]:
-    payload = {"order_id": order_id, "owner": owner, "notes": notes}
+    payload = {"order_id": order_id, "owner": owner, "notes": notes, "due_date": due_date}
     return execute_guarded_write(
         tool_name="assign_packing_task_tool",
         agent_name="execution_agent",
@@ -190,6 +192,7 @@ def run_dispatch_loading_guarded(
     slot_end: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
     idempotency_key: str | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
@@ -201,6 +204,7 @@ def run_dispatch_loading_guarded(
         "slot_end": slot_end,
         "owner": owner,
         "notes": notes,
+        "due_date": due_date,
     }
     return execute_guarded_write(
         tool_name="schedule_dispatch_loading_tool",
@@ -262,10 +266,11 @@ def run_return_inspection_guarded(
     return_ref: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
     idempotency_key: str | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
-    payload = {"sku_id": sku_id, "qty": qty, "return_ref": return_ref, "owner": owner, "notes": notes}
+    payload = {"sku_id": sku_id, "qty": qty, "return_ref": return_ref, "owner": owner, "notes": notes, "due_date": due_date}
     return execute_guarded_write(
         tool_name="create_return_inspection_tool",
         agent_name="execution_agent",

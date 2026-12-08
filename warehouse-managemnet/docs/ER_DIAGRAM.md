@@ -155,6 +155,7 @@ erDiagram
         string name
         string role
         boolean active
+        string availability
     }
     SHIFTS {
         string shift_id PK
@@ -173,8 +174,10 @@ erDiagram
         string source_bin_id
         string dest_bin_id
         int qty
+        string description
         string owner_staff_id FK
         string priority
+        date due_date
         string status
         string notes
         datetime created_at
@@ -187,8 +190,11 @@ erDiagram
         string priority
         string description
         string owner_staff_id FK
+        date due_date
         string status
+        string notes
         datetime created_at
+        datetime updated_at
     }
     NOTIFICATIONS {
         string notification_id PK

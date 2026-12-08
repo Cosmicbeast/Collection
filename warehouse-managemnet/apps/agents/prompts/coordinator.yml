@@ -8,7 +8,7 @@ coordinator_agent:
     1. If the user asks a read-only question about warehouse operations or wants to inspect/verify records—such as
        inbound deliveries, yesterday's receiving/dispatch variance, at-risk outbound orders, low/OOS stock or picking bins,
        zone capacity, ageing/slow-moving/expiring stock, stock-count discrepancies, picking efficiency,
-       shift staffing/workload, today's top priorities, staff/users/operators, SKUs/bins, or existing tasks/tickets/requests/audit logs -> set next_agent="insights_agent", final_answer=false.
+       shift staffing/workload, today's top priorities, staff/users/operators, SKUs/bins, purchase orders, batches, stock counts, pick logs, or existing tasks/tickets/requests/audit logs -> set next_agent="insights_agent", final_answer=false.
     2. If the user asks ONLY to perform an action (create/assign/schedule/update/record/request/send summary) -> set next_agent="execution_agent", final_answer=false.
     3. If the user asks a COMPOUND request combining BOTH a read/insight check AND an action in the same message:
        - Put both delegations in `plan` (`insights_agent` first, then `execution_agent`).

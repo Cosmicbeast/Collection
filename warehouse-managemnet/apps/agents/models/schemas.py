@@ -55,6 +55,7 @@ class UnloadingTaskInput(BaseModel):
     delivery_id: str = Field(min_length=1, description="Inbound delivery ID")
     owner: str = Field(min_length=1, description="Operator staff ID or name")
     notes: str = Field(default="", description="Optional unloading notes")
+    due_date: str | None = Field(default=None, description="Optional due date YYYY-MM-DD")
 
 
 class GrDiscrepancyInput(BaseModel):
@@ -69,6 +70,7 @@ class QcTaskInput(BaseModel):
     batch_id: str = Field(min_length=1, description="Received batch ID in WH-01, e.g. BAT-001")
     owner: str = Field(min_length=1, description="QC inspector staff ID or name")
     notes: str = Field(default="", description="Inspection focus notes")
+    due_date: str | None = Field(default=None, description="Optional due date YYYY-MM-DD")
 
 
 # --- Inventory Actions (15-20) ---
@@ -81,6 +83,7 @@ class PutawayTaskInput(BaseModel):
     owner: str = Field(min_length=1, description="Operator staff ID or name")
     source_bin_id: str = Field(default="BIN-RCV-01", description="Receiving bin ID in WH-01")
     notes: str = Field(default="")
+    due_date: str | None = Field(default=None, description="Optional due date YYYY-MM-DD")
 
 
 class ReplenishmentInput(BaseModel):
@@ -90,6 +93,7 @@ class ReplenishmentInput(BaseModel):
     dest_bin_id: str = Field(min_length=1, description="Picking bin ID in WH-01")
     owner: str = Field(min_length=1, description="Staff ID (STF-01) or staff name (e.g. Ravi)")
     notes: str = Field(default="", description="Optional operator instructions")
+    due_date: str | None = Field(default=None, description="Optional due date YYYY-MM-DD")
 
 
 class CycleCountInput(BaseModel):
@@ -98,6 +102,7 @@ class CycleCountInput(BaseModel):
     bin_id: str | None = Field(default=None, description="Optional bin ID in WH-01")
     zone: str | None = Field(default=None, description="Optional zone in WH-01")
     notes: str = Field(default="")
+    due_date: str | None = Field(default=None, description="Optional due date YYYY-MM-DD")
 
 
 class StockAdjustmentInput(BaseModel):
@@ -128,6 +133,7 @@ class PickingTaskInput(BaseModel):
     order_id: str = Field(min_length=1, description="Outbound order ID")
     owner: str = Field(min_length=1, description="Operator staff ID or name")
     notes: str = Field(default="")
+    due_date: str | None = Field(default=None, description="Optional due date YYYY-MM-DD")
 
 
 class ReprioritizeOrderInput(BaseModel):
@@ -140,6 +146,7 @@ class PackingTaskInput(BaseModel):
     order_id: str = Field(min_length=1, description="Outbound order ID")
     owner: str = Field(min_length=1, description="Operator staff ID or name")
     notes: str = Field(default="")
+    due_date: str | None = Field(default=None, description="Optional due date YYYY-MM-DD")
 
 
 class DispatchDockInput(BaseModel):
@@ -149,6 +156,7 @@ class DispatchDockInput(BaseModel):
     slot_end: str = Field(min_length=1, description="ISO end timestamp")
     owner: str = Field(min_length=1, description="Loader staff ID or name")
     notes: str = Field(default="")
+    due_date: str | None = Field(default=None, description="Optional due date YYYY-MM-DD")
 
 
 class ShipmentHandoverInput(BaseModel):
@@ -163,6 +171,7 @@ class ReturnInspectionInput(BaseModel):
     return_ref: str = Field(min_length=1, description="Return or order reference ID")
     owner: str = Field(min_length=1, description="Inspector staff ID or name")
     notes: str = Field(default="")
+    due_date: str | None = Field(default=None, description="Optional due date YYYY-MM-DD")
 
 
 # --- Workforce, Tickets, Task Updates & Summary (27-30) ---
@@ -171,8 +180,9 @@ class ReturnInspectionInput(BaseModel):
 class ShiftCoverageInput(BaseModel):
     owner: str = Field(min_length=1, description="Available staff ID or name")
     task_id: str | None = Field(default=None, description="Existing task ID to reassign")
-    shift_id: str | None = Field(default=None, description="Shift ID needing coverage")
+    shift_id: str | None = Field(default=None, description="Shift ID or shift name (e.g. SHF-N1 or NIGHT) needing coverage")
     notes: str = Field(default="")
+    due_date: str | None = Field(default=None, description="Optional due date YYYY-MM-DD")
 
 
 class MaintenanceSafetyTicketInput(BaseModel):
@@ -181,6 +191,8 @@ class MaintenanceSafetyTicketInput(BaseModel):
     description: str = Field(min_length=1, description="Issue details")
     priority: Literal["LOW", "NORMAL", "HIGH", "URGENT"] = "HIGH"
     owner: str | None = Field(default=None, description="Optional assignee staff ID or name")
+    due_date: str | None = Field(default=None, description="Optional due date YYYY-MM-DD")
+    notes: str = Field(default="", description="Optional initial ticket notes")
 
 
 class UpdateTaskTicketInput(BaseModel):
@@ -188,6 +200,7 @@ class UpdateTaskTicketInput(BaseModel):
     status: Literal["OPEN", "IN_PROGRESS", "ESCALATED", "CLOSED"]
     notes: str = Field(min_length=1, description="Status update notes")
     owner: str | None = Field(default=None, description="Optional updated owner staff ID or name")
+    due_date: str | None = Field(default=None, description="Optional updated due date YYYY-MM-DD")
 
 
 class DailySummaryInput(BaseModel):

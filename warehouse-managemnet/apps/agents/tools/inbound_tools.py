@@ -45,9 +45,10 @@ def assign_unloading_task_tool(
     delivery_id: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Activity 12: Assign an unloading and goods-receipt task to a warehouse operator."""
-    return run_unloading_task_guarded(delivery_id=delivery_id, owner=owner, notes=notes)
+    return run_unloading_task_guarded(delivery_id=delivery_id, owner=owner, notes=notes, due_date=due_date)
 
 
 @tool(args_schema=GrDiscrepancyInput)
@@ -69,9 +70,10 @@ def create_qc_task_tool(
     batch_id: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Activity 14: Create a quality inspection task for a received batch in WH-01."""
-    return run_qc_task_guarded(batch_id=batch_id, owner=owner, notes=notes)
+    return run_qc_task_guarded(batch_id=batch_id, owner=owner, notes=notes, due_date=due_date)
 
 
 def preview_inbound_dock(arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -130,10 +132,11 @@ def run_unloading_task_guarded(
     delivery_id: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
     idempotency_key: str | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
-    payload = {"delivery_id": delivery_id, "owner": owner, "notes": notes}
+    payload = {"delivery_id": delivery_id, "owner": owner, "notes": notes, "due_date": due_date}
     return execute_guarded_write(
         tool_name="assign_unloading_task_tool",
         agent_name="execution_agent",
@@ -200,11 +203,12 @@ def run_qc_task_guarded(
     batch_id: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
     idempotency_key: str | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
     settings = get_settings()
-    payload = {"batch_id": batch_id, "owner": owner, "notes": notes}
+    payload = {"batch_id": batch_id, "owner": owner, "notes": notes, "due_date": due_date}
     return execute_guarded_write(
         tool_name="create_qc_task_tool",
         agent_name="execution_agent",

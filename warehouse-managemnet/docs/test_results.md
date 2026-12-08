@@ -25,7 +25,7 @@
 | `08` Picking efficiency & accuracy | `test_08_picking_efficiency_and_accuracy`, `test_graph_routes_all_10_insights` | **PASSED** |
 | `09` Understaffed / overloaded shifts | `test_09_shift_workload_balance`, `test_graph_routes_all_10_insights` | **PASSED** |
 | `10` Today's daily priorities | `test_10_daily_priorities_and_audit_logs` + live Gemini check | **PASSED** |
-| `11` Schedule inbound dock appointment | `test_11_to_14_inbound_actions_and_validations` (incl. overlap rejection) | **PASSED** |
+| `11` Schedule inbound dock appointment | `test_11_to_14_inbound_actions_and_validations` (incl. overlap & duplicate booking rejection) | **PASSED** |
 | `12` Assign unloading & GR task | `test_11_to_14_inbound_actions_and_validations` | **PASSED** |
 | `13` Record GR discrepancy | `test_11_to_14_inbound_actions_and_validations` | **PASSED** |
 | `14` Create QC inspection task | `test_11_to_14_inbound_actions_and_validations` | **PASSED** |
@@ -33,7 +33,7 @@
 | `16` Create replenishment task | `test_activity_16_validation_and_wh01_scope`, `test_full_graph_insight_missing_reject_and_approve` | **PASSED** |
 | `17` Assign cycle-count task | `test_15_to_20_inventory_actions_and_wh02_transfer_scope` | **PASSED** |
 | `18` Raise stock adjustment request | `test_15_to_20_inventory_actions_and_wh02_transfer_scope` (incl. unverified block) | **PASSED** |
-| `19` Request quarantine/disposal | `test_15_to_20_inventory_actions_and_wh02_transfer_scope` | **PASSED** |
+| `19` Request quarantine/disposal | `test_15_to_20_inventory_actions_and_wh02_transfer_scope` (incl. unreserved stock protection) | **PASSED** |
 | `20` Create stock transfer request | `test_15_to_20_inventory_actions_and_wh02_transfer_scope` (WH-01 bin-to-bin OK, WH-02 dest OK, WH-02 source blocked) | **PASSED** |
 | `21` Create outbound picking task | `test_21_to_26_outbound_actions` (OOS `ORD-RISK-1` blocked, `ORD-RISK-2` created) | **PASSED** |
 | `22` Reprioritize outbound order | `test_21_to_26_outbound_actions` | **PASSED** |
@@ -41,9 +41,9 @@
 | `24` Schedule dispatch dock & loading | `test_21_to_26_outbound_actions` | **PASSED** |
 | `25` Record shipment handover | `test_21_to_26_outbound_actions` | **PASSED** |
 | `26` Return inspection & restocking | `test_21_to_26_outbound_actions` | **PASSED** |
-| `27` Shift coverage / reassign work | `test_27_to_30_ops_desk_and_summary` | **PASSED** |
+| `27` Shift coverage / reassign work | `test_27_to_30_ops_desk_and_summary` (shift ID & name, availability & overload guards) | **PASSED** |
 | `28` Maintenance / safety ticket | `test_27_to_30_ops_desk_and_summary`, `test_hitl_universal_gate_reject_duplicate_and_tool_failure` + live Gemini | **PASSED** |
-| `29` Update / close / escalate task/ticket | `test_27_to_30_ops_desk_and_summary` | **PASSED** |
+| `29` Update / close / escalate task/ticket | `test_27_to_30_ops_desk_and_summary` (updates `notes`/`due_date`, keeps ticket `description` intact) | **PASSED** |
 | `30` Send mock daily summary | `test_27_to_30_ops_desk_and_summary`, `test_audit_summary_endpoint` | **PASSED** |
 
 ---

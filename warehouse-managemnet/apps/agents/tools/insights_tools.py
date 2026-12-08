@@ -15,6 +15,7 @@ from apps.services.mock_systems.erp_oms import (
 )
 from apps.services.mock_systems.service_desk import (
     query_daily_priorities,
+    query_orders_batches_and_logs,
     query_persisted_records_and_audit,
     query_skus_and_bins_overview,
     query_staff_and_shifts_list,
@@ -237,6 +238,17 @@ def list_skus_and_bins() -> dict[str, Any]:
     )
 
 
+@tool
+def list_orders_batches_and_logs(limit: int = 25) -> dict[str, Any]:
+    """List Purchase Orders, Inventory Batches (expiry/QC), Stock Counts, and Pick Logs (labour hours)."""
+    return execute_guarded_read(
+        tool_name="list_orders_batches_and_logs",
+        agent_name="insights_agent",
+        payload={"limit": limit},
+        fn=lambda conn: query_orders_batches_and_logs(conn, limit=limit),
+    )
+
+
 INSIGHTS_TOOLS = [
     get_inbound_deliveries_status,
     get_yesterday_volume_variance,
@@ -251,4 +263,5 @@ INSIGHTS_TOOLS = [
     list_warehouse_staff,
     lookup_persisted_records_and_audit,
     list_skus_and_bins,
+    list_orders_batches_and_logs,
 ]

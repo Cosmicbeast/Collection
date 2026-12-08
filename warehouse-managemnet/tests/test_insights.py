@@ -27,6 +27,7 @@ from apps.agents.tools.insights_tools import (
     get_stock_count_discrepancies,
     get_yesterday_volume_variance,
     get_zone_capacity_utilization,
+    list_orders_batches_and_logs,
     list_skus_and_bins,
     list_warehouse_staff,
     lookup_persisted_records_and_audit,
@@ -54,7 +55,7 @@ def seeded_insights_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple
 
 
 def test_all_10_insight_tools_registered() -> None:
-    assert len(INSIGHTS_TOOLS) == 13
+    assert len(INSIGHTS_TOOLS) == 14
     names = {t.name for t in INSIGHTS_TOOLS}
     assert {
         "get_inbound_deliveries_status",
@@ -70,6 +71,7 @@ def test_all_10_insight_tools_registered() -> None:
         "list_warehouse_staff",
         "lookup_persisted_records_and_audit",
         "list_skus_and_bins",
+        "list_orders_batches_and_logs",
     } == names
 
 
@@ -183,15 +185,22 @@ def test_10_daily_priorities_and_audit_logs(seeded_insights_db: tuple[Path, Path
 def test_lookup_staff_records_and_skus(seeded_insights_db: tuple[Path, Path]) -> None:
     staff_res = list_warehouse_staff.invoke({})
     assert staff_res["staff_count"] == 8
-    assert any(s["name"] == "Ravi Kumar" for s in staff_res["staff"])
+    assert any(s["name"] == "Ravi Kumar" and s["availability"] == "AVAILABLE" for s in staff_res["staff"])
 
     rec_res = lookup_persisted_records_and_audit.invoke({"reference_id": "TASK-000"})
     assert rec_res["found"] is True
     assert rec_res["record"]["owner_name"] == "Meera Nair"
+    assert rec_res["record"]["due_date"] == "2026-12-08"
 
     inv_res = list_skus_and_bins.invoke({})
     assert inv_res["skus_count"] == 20
     assert len(inv_res["bins"]) == 11
+
+    det_res = list_orders_batches_and_logs.invoke({})
+    assert len(det_res["purchase_orders"]) == 17
+    assert len(det_res["inventory_batches"]) >= 20
+    assert len(det_res["stock_counts"]) == 2
+    assert len(det_res["pick_logs"]) >= 14
 
 
 class MultiInsightStubLLM(BaseChatModel):

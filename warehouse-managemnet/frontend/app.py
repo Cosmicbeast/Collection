@@ -135,6 +135,13 @@ with st.sidebar:
     with col_s2:
         if st.button("Refresh", width="stretch"):
             st.rerun()
+    if st.button("Reset Demo DB to Today", width="stretch"):
+        try:
+            call_api("POST", "/audit/reset-seed")
+            st.session_state.pending_approval = None
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Reset failed: {exc}")
 
     st.divider()
     st.markdown("### Recent Audit Feed")
@@ -400,23 +407,49 @@ with tab_explorer:
                         st.progress(min(pct / 100.0, 1.0), text=f"{occ} / {cap} units")
 
                 st.divider()
-                wh_t1, wh_t2, wh_t3, wh_t4 = st.tabs(
-                    ["SKUs & Stock", "Bins & Zones", "Inbound & Outbound", "Staff & Shifts"]
+                wh_t1, wh_t2, wh_t3, wh_t4, wh_t5, wh_t6 = st.tabs(
+                    [
+                        "SKUs & Batches",
+                        "Bins & Zones",
+                        "POs & Volume Targets",
+                        "Inbound & Outbound",
+                        "Counts & Pick Logs",
+                        "Staff & Shifts",
+                    ]
                 )
                 with wh_t1:
+                    st.markdown("**SKUs & Stock Levels**")
                     render_table(wh_data.get("skus", []), "No SKUs found.")
+                    st.markdown("**Inventory Batches & Expiry**")
+                    render_table(wh_data.get("inventory_batches", []), "No inventory batches found.")
                 with wh_t2:
                     render_table(wh_data.get("bins", []), "No bins found.")
                 with wh_t3:
+                    col_po, col_vol = st.columns(2)
+                    with col_po:
+                        st.markdown("**Purchase Orders (ERP)**")
+                        render_table(wh_data.get("purchase_orders", []), "No purchase orders found.")
+                    with col_vol:
+                        st.markdown("**Daily Volume Targets**")
+                        render_table(wh_data.get("daily_volume_targets", []), "No daily volume targets found.")
+                with wh_t4:
                     col_in, col_out = st.columns(2)
                     with col_in:
-                        st.markdown("**Inbound Deliveries**")
+                        st.markdown("**Inbound Deliveries (Planned vs Actual)**")
                         render_table(wh_data.get("deliveries", []), "No deliveries found.")
                     with col_out:
                         st.markdown("**Outbound Orders**")
                         render_table(wh_data.get("outbound_orders", []), "No outbound orders found.")
-                with wh_t4:
-                    st.markdown("**Warehouse Staff**")
+                with wh_t5:
+                    col_cnt, col_pck = st.columns(2)
+                    with col_cnt:
+                        st.markdown("**Stock Counts**")
+                        render_table(wh_data.get("stock_counts", []), "No stock counts found.")
+                    with col_pck:
+                        st.markdown("**Pick Logs & Labour Hours**")
+                        render_table(wh_data.get("pick_logs", []), "No pick logs found.")
+                with wh_t6:
+                    st.markdown("**Warehouse Staff (Availability & Today's Workload)**")
                     render_table(wh_data.get("staff", []), "No staff found.")
                     st.markdown("**Today's Shifts**")
                     render_table(wh_data.get("today_shifts", []), "No shifts scheduled today.")
