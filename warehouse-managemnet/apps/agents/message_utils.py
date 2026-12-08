@@ -1,0 +1,53 @@
+"""Shared message projection and content normalization helpers for agents."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+
+
+def extract_text(content: Any) -> str:
+    """Normalize string or Gemini-style list-of-blocks message content to plain text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and "text" in item:
+                parts.append(str(item["text"]))
+        return "\n".join(p for p in parts if p)
+    return str(content) if content is not None else ""
+
+
+def project_messages_for_specialist(
+    system_prompt: str,
+    history: list[BaseMessage],
+    allowed_tool_names: set[str],
+) -> list[BaseMessage]:
+    """Keep active tool calls belonging to this specialist; project older cross-agent tool turns to text."""
+    projected: list[BaseMessage] = [SystemMessage(content=system_prompt)]
+    kept_call_ids: set[str] = set()
+
+    for msg in history:
+        if isinstance(msg, HumanMessage):
+            projected.append(msg)
+        elif isinstance(msg, AIMessage):
+            tcs = getattr(msg, "tool_calls", None) or []
+            own_tcs = [tc for tc in tcs if tc.get("name") in allowed_tool_names]
+            if own_tcs:
+                kept_call_ids.update(tc.get("id", "") for tc in own_tcs)
+                projected.append(msg)
+            else:
+                text = extract_text(msg.content).strip()
+                if text:
+                    projected.append(AIMessage(content=text))
+        elif isinstance(msg, ToolMessage):
+            if msg.tool_call_id in kept_call_ids:
+                projected.append(msg)
+            else:
+                projected.append(HumanMessage(content=f"[Earlier Tool Result]: {msg.content}"))
+
+    return projected

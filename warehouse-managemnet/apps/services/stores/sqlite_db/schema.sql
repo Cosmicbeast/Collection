@@ -1,0 +1,206 @@
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS warehouses (
+    warehouse_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    is_managed INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS bins (
+    bin_id TEXT PRIMARY KEY,
+    warehouse_id TEXT NOT NULL REFERENCES warehouses(warehouse_id),
+    zone TEXT NOT NULL,
+    bin_type TEXT NOT NULL CHECK (bin_type IN ('RECEIVING', 'PICKING', 'RESERVE', 'COLD', 'QUARANTINE')),
+    capacity_units INTEGER NOT NULL CHECK (capacity_units > 0),
+    occupied_units INTEGER NOT NULL DEFAULT 0 CHECK (occupied_units >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS docks (
+    dock_id TEXT PRIMARY KEY,
+    warehouse_id TEXT NOT NULL REFERENCES warehouses(warehouse_id),
+    dock_type TEXT NOT NULL CHECK (dock_type IN ('INBOUND', 'OUTBOUND'))
+);
+
+CREATE TABLE IF NOT EXISTS skus (
+    sku_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    min_stock_level INTEGER NOT NULL CHECK (min_stock_level >= 0),
+    unit TEXT NOT NULL DEFAULT 'units'
+);
+
+CREATE TABLE IF NOT EXISTS inventory_batches (
+    batch_id TEXT PRIMARY KEY,
+    sku_id TEXT NOT NULL REFERENCES skus(sku_id),
+    bin_id TEXT NOT NULL REFERENCES bins(bin_id),
+    on_hand_qty INTEGER NOT NULL CHECK (on_hand_qty >= 0),
+    reserved_qty INTEGER NOT NULL DEFAULT 0 CHECK (reserved_qty >= 0),
+    received_date TEXT NOT NULL,
+    expiry_date TEXT,
+    qc_status TEXT NOT NULL DEFAULT 'PASSED' CHECK (qc_status IN ('PASSED', 'PENDING_QC', 'QUARANTINED', 'DISPOSED'))
+);
+
+CREATE TABLE IF NOT EXISTS purchase_orders (
+    po_id TEXT PRIMARY KEY,
+    sku_id TEXT NOT NULL REFERENCES skus(sku_id),
+    ordered_qty INTEGER NOT NULL CHECK (ordered_qty > 0),
+    due_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('OPEN', 'PARTIAL', 'RECEIVED', 'CANCELLED'))
+);
+
+CREATE TABLE IF NOT EXISTS deliveries (
+    delivery_id TEXT PRIMARY KEY,
+    po_id TEXT NOT NULL REFERENCES purchase_orders(po_id),
+    carrier TEXT NOT NULL,
+    expected_at TEXT NOT NULL,
+    actual_at TEXT,
+    status TEXT NOT NULL CHECK (status IN ('SCHEDULED', 'ARRIVED', 'UNLOADING', 'COMPLETED', 'OVERDUE'))
+);
+
+CREATE TABLE IF NOT EXISTS gr_discrepancies (
+    discrepancy_id TEXT PRIMARY KEY,
+    delivery_id TEXT NOT NULL REFERENCES deliveries(delivery_id),
+    sku_id TEXT NOT NULL REFERENCES skus(sku_id),
+    discrepancy_type TEXT NOT NULL CHECK (discrepancy_type IN ('MISSING', 'EXCESS', 'DAMAGED')),
+    qty INTEGER NOT NULL CHECK (qty > 0),
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS outbound_orders (
+    order_id TEXT PRIMARY KEY,
+    sku_id TEXT NOT NULL REFERENCES skus(sku_id),
+    ordered_qty INTEGER NOT NULL CHECK (ordered_qty > 0),
+    dispatch_deadline TEXT NOT NULL,
+    priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('LOW', 'NORMAL', 'HIGH', 'URGENT')),
+    status TEXT NOT NULL CHECK (status IN ('PENDING', 'PICKING', 'PICKED', 'PACKED', 'LOADED', 'SHIPPED', 'CANCELLED'))
+);
+
+CREATE TABLE IF NOT EXISTS staff (
+    staff_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS pick_logs (
+    pick_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES outbound_orders(order_id),
+    staff_id TEXT NOT NULL REFERENCES staff(staff_id),
+    picked_qty INTEGER NOT NULL CHECK (picked_qty >= 0),
+    expected_qty INTEGER NOT NULL CHECK (expected_qty > 0),
+    labour_hours REAL NOT NULL CHECK (labour_hours > 0),
+    picked_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS shipments (
+    shipment_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES outbound_orders(order_id),
+    carrier TEXT NOT NULL,
+    handover_ref TEXT,
+    dispatched_at TEXT,
+    status TEXT NOT NULL CHECK (status IN ('PLANNED', 'LOADING', 'HANDED_OVER'))
+);
+
+CREATE TABLE IF NOT EXISTS dock_appointments (
+    appointment_id TEXT PRIMARY KEY,
+    dock_id TEXT NOT NULL REFERENCES docks(dock_id),
+    ref_type TEXT NOT NULL CHECK (ref_type IN ('INBOUND_DELIVERY', 'OUTBOUND_SHIPMENT')),
+    ref_id TEXT NOT NULL,
+    slot_start TEXT NOT NULL,
+    slot_end TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('SCHEDULED', 'COMPLETED', 'CANCELLED'))
+);
+
+CREATE TABLE IF NOT EXISTS stock_counts (
+    count_id TEXT PRIMARY KEY,
+    sku_id TEXT NOT NULL REFERENCES skus(sku_id),
+    bin_id TEXT NOT NULL REFERENCES bins(bin_id),
+    expected_qty INTEGER NOT NULL CHECK (expected_qty >= 0),
+    counted_qty INTEGER NOT NULL CHECK (counted_qty >= 0),
+    counted_at TEXT NOT NULL,
+    verified INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS stock_requests (
+    request_id TEXT PRIMARY KEY,
+    request_type TEXT NOT NULL CHECK (request_type IN ('ADJUSTMENT', 'QUARANTINE', 'DISPOSAL', 'TRANSFER')),
+    sku_id TEXT NOT NULL REFERENCES skus(sku_id),
+    batch_id TEXT REFERENCES inventory_batches(batch_id),
+    source_bin_id TEXT REFERENCES bins(bin_id),
+    dest_warehouse_id TEXT REFERENCES warehouses(warehouse_id),
+    dest_bin_id TEXT REFERENCES bins(bin_id),
+    qty INTEGER NOT NULL CHECK (qty > 0),
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'SUBMITTED',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daily_volume_targets (
+    target_date TEXT PRIMARY KEY,
+    planned_receiving_units INTEGER NOT NULL CHECK (planned_receiving_units >= 0),
+    planned_dispatch_units INTEGER NOT NULL CHECK (planned_dispatch_units >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS shifts (
+    shift_id TEXT PRIMARY KEY,
+    staff_id TEXT NOT NULL REFERENCES staff(staff_id),
+    shift_date TEXT NOT NULL,
+    shift_name TEXT NOT NULL CHECK (shift_name IN ('MORNING', 'AFTERNOON', 'NIGHT')),
+    capacity_hours REAL NOT NULL CHECK (capacity_hours > 0),
+    assigned_hours REAL NOT NULL DEFAULT 0 CHECK (assigned_hours >= 0),
+    status TEXT NOT NULL DEFAULT 'SCHEDULED'
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    task_id TEXT PRIMARY KEY,
+    task_type TEXT NOT NULL,
+    ref_id TEXT,
+    sku_id TEXT REFERENCES skus(sku_id),
+    source_bin_id TEXT REFERENCES bins(bin_id),
+    dest_bin_id TEXT REFERENCES bins(bin_id),
+    qty INTEGER CHECK (qty IS NULL OR qty > 0),
+    owner_staff_id TEXT REFERENCES staff(staff_id),
+    priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('LOW', 'NORMAL', 'HIGH', 'URGENT')),
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'IN_PROGRESS', 'ESCALATED', 'CLOSED')),
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tickets (
+    ticket_id TEXT PRIMARY KEY,
+    category TEXT NOT NULL CHECK (category IN ('MAINTENANCE', 'SAFETY')),
+    zone_or_equipment TEXT NOT NULL,
+    priority TEXT NOT NULL DEFAULT 'HIGH' CHECK (priority IN ('LOW', 'NORMAL', 'HIGH', 'URGENT')),
+    description TEXT NOT NULL,
+    owner_staff_id TEXT REFERENCES staff(staff_id),
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'IN_PROGRESS', 'ESCALATED', 'CLOSED')),
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    notification_id TEXT PRIMARY KEY,
+    recipient TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    sent_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    idempotency_key TEXT PRIMARY KEY,
+    reference_id TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    log_id TEXT PRIMARY KEY,
+    trace_id TEXT NOT NULL,
+    agent_name TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    input_json TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('AUTO_READ', 'APPROVED', 'REJECTED', 'FAILED')),
+    status TEXT NOT NULL CHECK (status IN ('SUCCESS', 'ERROR', 'REJECTED')),
+    reference_id TEXT,
+    created_at TEXT NOT NULL
+);
