@@ -193,7 +193,7 @@ def validate_picking_task(
             f"Insufficient available stock for {order['sku_id']} ({order['sku_name']}): "
             f"{avail} available vs {order['ordered_qty']} ordered."
         )
-    staff_member = resolve_staff_member(conn, owner)
+    staff_member = resolve_staff_member(conn, owner, require_available=True)
     return {
         "order_id": order_id,
         "sku_id": order["sku_id"],
@@ -201,6 +201,7 @@ def validate_picking_task(
         "qty": int(order["ordered_qty"]),
         "unit": order["unit"],
         "priority": order["priority"],
+        "dispatch_deadline": order["dispatch_deadline"],
         "owner_staff_id": staff_member["staff_id"],
         "owner_name": staff_member["name"],
         "notes": notes,
@@ -212,21 +213,25 @@ def create_picking_task(
     order_id: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
     managed_warehouse_id: str = "WH-01",
 ) -> dict[str, Any]:
     """Persist Activity 21 picking task and mark order PICKING."""
     v = validate_picking_task(conn, order_id=order_id, owner=owner, notes=notes, managed_warehouse_id=managed_warehouse_id)
     conn.execute("UPDATE outbound_orders SET status = 'PICKING' WHERE order_id = ? AND status = 'PENDING';", (order_id,))
+    desc = f"Pick {v['qty']} {v['unit']} of {v['sku_id']} ({v['sku_name']}) for {v['order_id']}"
     return insert_task(
         conn,
         task_type="PICKING",
         ref_id=v["order_id"],
         sku_id=v["sku_id"],
         qty=v["qty"],
+        description=desc,
+        due_date=due_date or v["dispatch_deadline"][:10],
         owner_staff_id=v["owner_staff_id"],
         owner_name=v["owner_name"],
         priority=v["priority"],
-        notes=v["notes"] or f"Pick {v['qty']} {v['unit']} of {v['sku_id']} ({v['sku_name']}) for {v['order_id']}",
+        notes=v["notes"] or desc,
     )
 
 
@@ -263,7 +268,8 @@ def reprioritize_outbound_order(
     conn.execute("UPDATE outbound_orders SET priority = ? WHERE order_id = ?;", (v["new_priority"], order_id))
     return {
         "reference_id": order_id,
-        "status": v["status"],
+        "status": "REPRIORITIZED",
+        "order_status": v["status"],
         "old_priority": v["old_priority"],
         "priority": v["new_priority"],
         "sku_id": v["sku_id"],
@@ -281,13 +287,14 @@ def validate_packing_task(
     order = _fetch_active_order(conn, order_id)
     if order["status"] not in ("PICKING", "PICKED"):
         raise ValueError(f"Order '{order_id}' must be PICKING or PICKED before packing (got {order['status']}).")
-    staff_member = resolve_staff_member(conn, owner)
+    staff_member = resolve_staff_member(conn, owner, require_available=True)
     return {
         "order_id": order_id,
         "sku_id": order["sku_id"],
         "sku_name": order["sku_name"],
         "qty": int(order["ordered_qty"]),
         "unit": order["unit"],
+        "dispatch_deadline": order["dispatch_deadline"],
         "owner_staff_id": staff_member["staff_id"],
         "owner_name": staff_member["name"],
         "notes": notes,
@@ -299,19 +306,23 @@ def assign_packing_task(
     order_id: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Persist Activity 23 packing & verification task."""
     v = validate_packing_task(conn, order_id=order_id, owner=owner, notes=notes)
+    desc = f"Pack and verify shipment for {v['order_id']} ({v['sku_id']} - {v['sku_name']})"
     return insert_task(
         conn,
         task_type="PACKING_VERIFICATION",
         ref_id=v["order_id"],
         sku_id=v["sku_id"],
         qty=v["qty"],
+        description=desc,
+        due_date=due_date or v["dispatch_deadline"][:10],
         owner_staff_id=v["owner_staff_id"],
         owner_name=v["owner_name"],
         priority="HIGH",
-        notes=v["notes"] or f"Pack and verify shipment for {v['order_id']}",
+        notes=v["notes"] or desc,
     )
 
 
@@ -379,7 +390,7 @@ def validate_return_inspection_task(
     if not return_ref.strip():
         raise ValueError("Return reference or order ID is required.")
     sku = assert_sku_exists(conn, sku_id)
-    staff_member = resolve_staff_member(conn, owner)
+    staff_member = resolve_staff_member(conn, owner, require_available=True)
     return {
         "sku_id": sku["sku_id"],
         "sku_name": sku["name"],
@@ -399,19 +410,23 @@ def create_return_inspection_task(
     return_ref: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Persist Activity 26 return inspection and restocking task."""
     v = validate_return_inspection_task(
         conn, sku_id=sku_id, qty=qty, return_ref=return_ref, owner=owner, notes=notes
     )
+    desc = f"Inspect and restock return {v['return_ref']} ({v['qty']} {v['unit']} of {v['sku_id']} - {v['sku_name']})"
     return insert_task(
         conn,
         task_type="RETURN_INSPECTION_RESTOCK",
         ref_id=v["return_ref"],
         sku_id=v["sku_id"],
         qty=v["qty"],
+        description=desc,
+        due_date=due_date,
         owner_staff_id=v["owner_staff_id"],
         owner_name=v["owner_name"],
         priority="NORMAL",
-        notes=v["notes"] or f"Inspect and restock return {v['return_ref']} ({v['sku_id']} - {v['sku_name']})",
+        notes=v["notes"] or desc,
     )

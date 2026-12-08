@@ -79,7 +79,8 @@ CREATE TABLE IF NOT EXISTS staff (
     staff_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     role TEXT NOT NULL,
-    active INTEGER NOT NULL DEFAULT 1
+    active INTEGER NOT NULL DEFAULT 1,
+    availability TEXT NOT NULL DEFAULT 'AVAILABLE' CHECK (availability IN ('AVAILABLE', 'BUSY', 'ON_LEAVE'))
 );
 
 CREATE TABLE IF NOT EXISTS pick_logs (
@@ -159,8 +160,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     source_bin_id TEXT REFERENCES bins(bin_id),
     dest_bin_id TEXT REFERENCES bins(bin_id),
     qty INTEGER CHECK (qty IS NULL OR qty > 0),
+    description TEXT NOT NULL DEFAULT '',
     owner_staff_id TEXT REFERENCES staff(staff_id),
     priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('LOW', 'NORMAL', 'HIGH', 'URGENT')),
+    due_date TEXT,
     status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'IN_PROGRESS', 'ESCALATED', 'CLOSED')),
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -174,8 +177,11 @@ CREATE TABLE IF NOT EXISTS tickets (
     priority TEXT NOT NULL DEFAULT 'HIGH' CHECK (priority IN ('LOW', 'NORMAL', 'HIGH', 'URGENT')),
     description TEXT NOT NULL,
     owner_staff_id TEXT REFERENCES staff(staff_id),
+    due_date TEXT,
     status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'IN_PROGRESS', 'ESCALATED', 'CLOSED')),
-    created_at TEXT NOT NULL
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS notifications (

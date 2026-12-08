@@ -66,7 +66,10 @@ class WarehouseCopilotGraph:
     def _execution_edge(state: AgentState) -> str:
         if state.execution_agent.tool_calls and state.execution_agent.iterations <= MAX_EXECUTION_ITERATIONS:
             return "hitl_gate"
-        # Missing slots / clarifying question / final summary ends turn or returns to coordinator.
+        # When both Insights and Execution (or multi-step plan) ran this turn, return to Coordinator
+        # so it can execute remaining steps or combine both specialists' results into one answer.
+        if state.insights_agent.iterations > 0 or len(state.coordinator_agent.plan) > 1:
+            return "coordinator"
         if state.execution_agent.final_answer:
             return "end"
         return "coordinator"

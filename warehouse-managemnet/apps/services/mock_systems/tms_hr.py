@@ -7,6 +7,8 @@ from datetime import date
 from typing import Any
 
 from apps.services.mock_systems.common import (
+    assert_no_duplicate_dock_booking,
+    assert_staff_not_overloaded,
     book_dock_appointment,
     insert_task,
     resolve_staff_member,
@@ -190,6 +192,7 @@ def validate_inbound_dock_appointment(
     if deliv["status"] == "COMPLETED":
         raise ValueError(f"Delivery '{delivery_id}' is already COMPLETED.")
 
+    assert_no_duplicate_dock_booking(conn, ref_type="INBOUND_DELIVERY", ref_id=delivery_id)
     slot = validate_dock_slot(
         conn,
         dock_id=dock_id,
@@ -259,6 +262,7 @@ def validate_dispatch_dock_and_loading(
     if order["status"] in ("SHIPPED", "CANCELLED"):
         raise ValueError(f"Outbound order '{order_id}' is already {order['status']}.")
 
+    assert_no_duplicate_dock_booking(conn, ref_type="OUTBOUND_SHIPMENT", ref_id=order_id)
     slot = validate_dock_slot(
         conn,
         dock_id=dock_id,
@@ -267,7 +271,7 @@ def validate_dispatch_dock_and_loading(
         slot_end=slot_end,
         managed_warehouse_id=managed_warehouse_id,
     )
-    staff_member = resolve_staff_member(conn, owner)
+    staff_member = resolve_staff_member(conn, owner, require_available=True)
     return {
         "order_id": order_id,
         "sku_id": order["sku_id"],
@@ -289,6 +293,7 @@ def schedule_dispatch_dock_and_loading(
     slot_end: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
     managed_warehouse_id: str = "WH-01",
 ) -> dict[str, Any]:
     """Persist Activity 24 dispatch dock appointment and vehicle loading task."""
@@ -310,16 +315,19 @@ def schedule_dispatch_dock_and_loading(
         slot_start=v["slot_start"],
         slot_end=v["slot_end"],
     )
+    desc = f"Load {v['order_id']} at {v['dock_id']} ({v['slot_start']} to {v['slot_end']})"
     task = insert_task(
         conn,
         task_type="VEHICLE_LOADING",
         ref_id=appt["reference_id"],
         sku_id=v["sku_id"],
         qty=v["qty"],
+        description=desc,
+        due_date=due_date or v["slot_start"][:10],
         owner_staff_id=v["owner_staff_id"],
         owner_name=v["owner_name"],
         priority="HIGH",
-        notes=v["notes"] or f"Load {v['order_id']} at {v['dock_id']} ({v['slot_start']})",
+        notes=v["notes"] or desc,
     )
     return {
         "reference_id": appt["reference_id"],
@@ -343,7 +351,7 @@ def validate_shift_coverage_or_reassign(
     """Validate Activity 27 (shift coverage request or task reassignment)."""
     if not task_id and not shift_id:
         raise ValueError("Provide at least task_id or shift_id to reassign or cover.")
-    staff_member = resolve_staff_member(conn, owner)
+    staff_member = resolve_staff_member(conn, owner, require_available=True)
 
     task_row = None
     if task_id:
@@ -355,16 +363,38 @@ def validate_shift_coverage_or_reassign(
 
     shift_row = None
     if shift_id:
-        shift_row = conn.execute("SELECT shift_id, shift_name, shift_date, status FROM shifts WHERE shift_id = ?;", (shift_id,)).fetchone()
+        sq = shift_id.strip().upper()
+        shift_row = conn.execute(
+            "SELECT shift_id, shift_name, shift_date, status FROM shifts WHERE UPPER(shift_id) = ?;",
+            (sq,),
+        ).fetchone()
+        if not shift_row:
+            shift_row = conn.execute(
+                """
+                SELECT shift_id, shift_name, shift_date, status
+                FROM shifts
+                WHERE UPPER(shift_name) = ?
+                ORDER BY shift_date DESC,
+                    CASE WHEN status IN ('UNDERSTAFFED', 'OVERLOADED') THEN 0 ELSE 1 END,
+                    shift_id ASC
+                LIMIT 1;
+                """,
+                (sq,),
+            ).fetchone()
         if not shift_row:
             raise ValueError(f"Unknown shift '{shift_id}'.")
 
+    ref_date = shift_row["shift_date"] if shift_row else None
+    assert_staff_not_overloaded(conn, staff_member["staff_id"], reference_date=ref_date)
+
     return {
         "task_id": task_id,
-        "shift_id": shift_id,
+        "shift_id": shift_row["shift_id"] if shift_row else None,
         "shift_name": shift_row["shift_name"] if shift_row else None,
+        "shift_date": shift_row["shift_date"] if shift_row else None,
         "owner_staff_id": staff_member["staff_id"],
         "owner_name": staff_member["name"],
+        "availability": staff_member["availability"],
         "notes": notes.strip(),
     }
 
@@ -375,13 +405,21 @@ def reassign_or_cover_shift(
     task_id: str | None = None,
     shift_id: str | None = None,
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Persist Activity 27 shift coverage or task reassignment."""
     v = validate_shift_coverage_or_reassign(conn, owner=owner, task_id=task_id, shift_id=shift_id, notes=notes)
     if v["task_id"]:
         conn.execute(
-            "UPDATE tasks SET owner_staff_id = ?, notes = CASE WHEN ? != '' THEN ? ELSE notes END WHERE task_id = ?;",
-            (v["owner_staff_id"], v["notes"], v["notes"], v["task_id"]),
+            """
+            UPDATE tasks
+            SET owner_staff_id = ?,
+                notes = CASE WHEN ? != '' THEN ? ELSE notes END,
+                due_date = COALESCE(?, due_date),
+                updated_at = datetime('now', 'localtime')
+            WHERE task_id = ?;
+            """,
+            (v["owner_staff_id"], v["notes"], v["notes"], due_date, v["task_id"]),
         )
         return {
             "reference_id": v["task_id"],
@@ -392,14 +430,17 @@ def reassign_or_cover_shift(
         }
 
     conn.execute("UPDATE shifts SET status = 'COVERAGE_ASSIGNED' WHERE shift_id = ?;", (v["shift_id"],))
+    desc = f"Provide coverage for {v['shift_name']} shift ({v['shift_id']})"
     task = insert_task(
         conn,
         task_type="SHIFT_COVERAGE",
         ref_id=v["shift_id"],
+        description=desc,
+        due_date=due_date or v["shift_date"],
         owner_staff_id=v["owner_staff_id"],
         owner_name=v["owner_name"],
         priority="HIGH",
-        notes=v["notes"] or f"Provide coverage for shift {v['shift_id']} ({v['shift_name']})",
+        notes=v["notes"] or desc,
     )
     return {
         "reference_id": task["reference_id"],

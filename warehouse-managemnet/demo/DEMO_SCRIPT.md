@@ -16,10 +16,10 @@
    - Expected: Execution Agent asks for the missing quantity and source/destination bins instead of guessing.
 5. **Step 4 — Preview & Rejection Integrity (`16`)**:
    - Say: `Move 20 units of SKU-02 from BIN-RES-01 to BIN-PK-02, assign to Ravi`
-   - Expected: Preview card renders with **Approve & Execute** and **Reject** buttons. Click **Reject** → confirms warehouse data is unchanged (sidebar `Persisted Tasks` shows no new row; `audit_logs` records `REJECTED`).
+   - Expected: Formatted Approval card (`Parameter` / `Validated Value`) renders with **Approve & Execute** and **Reject** buttons. Click **Reject** → confirms warehouse data is unchanged (switch to **Warehouse & Audit Explorer → Persisted Actions → Tasks** to confirm no new row; **Audit Trail** logs `REJECTED`).
 6. **Step 5 — Approved Persistence & Verification (`28` or `16`)**:
    - Say: `Raise a maintenance ticket for DOCK-IN-01 because the dock leveler has a hydraulic leak, priority HIGH, assign to Karan`
-   - Click **Approve & Execute** → returns Reference ID `TKT-xxxxxx` (`OPEN`) and immediately appears in the sidebar **Requests, Docks, Tickets & Alerts** section.
+   - Click **Approve & Execute** → returns Reference ID `TKT-xxxxxx` (`OPEN`) and appears under **Warehouse & Audit Explorer → Persisted Actions → Tickets** and **Sidebar → Recent Audit Feed**.
 
 ---
 

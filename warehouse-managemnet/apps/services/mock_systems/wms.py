@@ -175,7 +175,7 @@ def validate_replenishment_request(
             f"Insufficient unreserved stock for {sku_id} in {source_bin_id}: available {reserve_avail}, requested {qty}."
         )
 
-    staff_member = resolve_staff_member(conn, owner)
+    staff_member = resolve_staff_member(conn, owner, require_available=True)
 
     return {
         "sku_id": sku["sku_id"],
@@ -199,6 +199,7 @@ def create_replenishment_task(
     dest_bin_id: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
     managed_warehouse_id: str = "WH-01",
 ) -> dict[str, Any]:
     """Persist a validated replenishment task into SQLite."""
@@ -211,46 +212,21 @@ def create_replenishment_task(
         owner=owner,
         managed_warehouse_id=managed_warehouse_id,
     )
-
-    task_id = f"TASK-{uuid4().hex[:6].upper()}"
-    now_iso = datetime.now().isoformat(timespec="seconds")
-
-    conn.execute(
-        """
-        INSERT INTO tasks (
-            task_id, task_type, ref_id, sku_id, source_bin_id, dest_bin_id,
-            qty, owner_staff_id, priority, status, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """,
-        (
-            task_id,
-            "REPLENISHMENT",
-            None,
-            validated["sku_id"],
-            validated["source_bin_id"],
-            validated["dest_bin_id"],
-            validated["qty"],
-            validated["owner_staff_id"],
-            "HIGH",
-            "OPEN",
-            notes or f"Replenish {validated['qty']} {validated['unit']} of {validated['sku_id']}",
-            now_iso,
-            now_iso,
-        ),
+    desc = f"Replenish {validated['qty']} {validated['unit']} of {validated['sku_id']} ({validated['sku_name']}) from {validated['source_bin_id']} to {validated['dest_bin_id']}"
+    return insert_task(
+        conn,
+        task_type="REPLENISHMENT",
+        sku_id=validated["sku_id"],
+        source_bin_id=validated["source_bin_id"],
+        dest_bin_id=validated["dest_bin_id"],
+        qty=validated["qty"],
+        description=desc,
+        due_date=due_date,
+        owner_staff_id=validated["owner_staff_id"],
+        owner_name=validated["owner_name"],
+        priority="HIGH",
+        notes=notes or desc,
     )
-
-    return {
-        "reference_id": task_id,
-        "task_type": "REPLENISHMENT",
-        "status": "OPEN",
-        "sku_id": validated["sku_id"],
-        "qty": validated["qty"],
-        "source_bin_id": validated["source_bin_id"],
-        "dest_bin_id": validated["dest_bin_id"],
-        "owner_staff_id": validated["owner_staff_id"],
-        "owner_name": validated["owner_name"],
-        "created_at": now_iso,
-    }
 
 
 def query_zone_capacity_utilization(
@@ -545,7 +521,7 @@ def validate_unloading_task(
         raise ValueError(f"Unknown delivery '{delivery_id}'.")
     if deliv["status"] == "COMPLETED":
         raise ValueError(f"Delivery '{delivery_id}' is already COMPLETED.")
-    staff_member = resolve_staff_member(conn, owner)
+    staff_member = resolve_staff_member(conn, owner, require_available=True)
     return {
         "delivery_id": delivery_id,
         "sku_id": deliv["sku_id"],
@@ -564,20 +540,24 @@ def assign_unloading_task(
     delivery_id: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Persist Activity 12 unloading & goods-receipt task."""
     v = validate_unloading_task(conn, delivery_id=delivery_id, owner=owner, notes=notes)
     conn.execute("UPDATE deliveries SET status = 'UNLOADING' WHERE delivery_id = ? AND status IN ('SCHEDULED', 'ARRIVED', 'OVERDUE');", (delivery_id,))
+    desc = f"Unload and receive {v['delivery_id']} ({v['sku_id']} - {v['sku_name']})"
     return insert_task(
         conn,
         task_type="UNLOAD_GR",
         ref_id=v["delivery_id"],
         sku_id=v["sku_id"],
         qty=v["qty"],
+        description=desc,
+        due_date=due_date,
         owner_staff_id=v["owner_staff_id"],
         owner_name=v["owner_name"],
         priority="HIGH",
-        notes=v["notes"] or f"Unload and receive {v['delivery_id']} ({v['sku_id']} - {v['sku_name']})",
+        notes=v["notes"] or desc,
     )
 
 
@@ -667,7 +647,7 @@ def validate_qc_task(
         raise ValueError(f"Batch '{batch_id}' is outside managed warehouse {managed_warehouse_id}.")
     if batch["qc_status"] == "DISPOSED":
         raise ValueError(f"Batch '{batch_id}' is already DISPOSED.")
-    staff_member = resolve_staff_member(conn, owner)
+    staff_member = resolve_staff_member(conn, owner, require_available=True)
     return {
         "batch_id": batch_id,
         "sku_id": batch["sku_id"],
@@ -686,11 +666,13 @@ def create_qc_task(
     batch_id: str,
     owner: str,
     notes: str = "",
+    due_date: str | None = None,
     managed_warehouse_id: str = "WH-01",
 ) -> dict[str, Any]:
     """Persist Activity 14 quality inspection task."""
     v = validate_qc_task(conn, batch_id=batch_id, owner=owner, notes=notes, managed_warehouse_id=managed_warehouse_id)
     conn.execute("UPDATE inventory_batches SET qc_status = 'PENDING_QC' WHERE batch_id = ?;", (batch_id,))
+    desc = f"Inspect batch {v['batch_id']} ({v['sku_id']} - {v['sku_name']})"
     return insert_task(
         conn,
         task_type="QUALITY_INSPECTION",
@@ -698,10 +680,12 @@ def create_qc_task(
         sku_id=v["sku_id"],
         source_bin_id=v["bin_id"],
         qty=v["qty"] if v["qty"] > 0 else None,
+        description=desc,
+        due_date=due_date,
         owner_staff_id=v["owner_staff_id"],
         owner_name=v["owner_name"],
         priority="HIGH",
-        notes=v["notes"] or f"Inspect batch {v['batch_id']} ({v['sku_id']} - {v['sku_name']})",
+        notes=v["notes"] or desc,
     )
 
 
@@ -723,7 +707,7 @@ def validate_putaway_task(
     dst = assert_bin_in_warehouse(
         conn, dest_bin_id, managed_warehouse_id, allowed_types={"PICKING", "RESERVE", "COLD"}, required_free_capacity=qty
     )
-    staff_member = resolve_staff_member(conn, owner)
+    staff_member = resolve_staff_member(conn, owner, require_available=True)
     return {
         "sku_id": sku["sku_id"],
         "sku_name": sku["name"],
@@ -746,6 +730,7 @@ def assign_putaway_task(
     owner: str,
     source_bin_id: str = "BIN-RCV-01",
     notes: str = "",
+    due_date: str | None = None,
     managed_warehouse_id: str = "WH-01",
 ) -> dict[str, Any]:
     """Persist Activity 15 putaway task."""
@@ -759,6 +744,7 @@ def assign_putaway_task(
         notes=notes,
         managed_warehouse_id=managed_warehouse_id,
     )
+    desc = f"Putaway {v['qty']} {v['unit']} of {v['sku_id']} ({v['sku_name']}) from {v['source_bin_id']} to {v['dest_bin_id']}"
     return insert_task(
         conn,
         task_type="PUTAWAY",
@@ -766,10 +752,12 @@ def assign_putaway_task(
         source_bin_id=v["source_bin_id"],
         dest_bin_id=v["dest_bin_id"],
         qty=v["qty"],
+        description=desc,
+        due_date=due_date,
         owner_staff_id=v["owner_staff_id"],
         owner_name=v["owner_name"],
         priority="NORMAL",
-        notes=v["notes"] or f"Putaway {v['qty']} {v['unit']} of {v['sku_id']} ({v['sku_name']}) to {v['dest_bin_id']}",
+        notes=v["notes"] or desc,
     )
 
 
@@ -795,7 +783,7 @@ def validate_cycle_count_task(
         ).fetchone()
         if not z_row:
             raise ValueError(f"Unknown zone '{zone}' in {managed_warehouse_id}.")
-    staff_member = resolve_staff_member(conn, owner)
+    staff_member = resolve_staff_member(conn, owner, require_available=True)
     return {
         "sku_id": sku["sku_id"] if sku else None,
         "sku_name": sku["name"] if sku else None,
@@ -814,6 +802,7 @@ def assign_cycle_count_task(
     bin_id: str | None = None,
     zone: str | None = None,
     notes: str = "",
+    due_date: str | None = None,
     managed_warehouse_id: str = "WH-01",
 ) -> dict[str, Any]:
     """Persist Activity 17 cycle-count task."""
@@ -821,16 +810,19 @@ def assign_cycle_count_task(
         conn, owner=owner, sku_id=sku_id, bin_id=bin_id, zone=zone, notes=notes, managed_warehouse_id=managed_warehouse_id
     )
     target_desc = ", ".join(p for p in [v["sku_id"], v["bin_id"], v["zone"]] if p)
+    desc = f"Cycle count for {target_desc}"
     return insert_task(
         conn,
         task_type="CYCLE_COUNT",
         ref_id=v["zone"],
         sku_id=v["sku_id"],
         source_bin_id=v["bin_id"],
+        description=desc,
+        due_date=due_date,
         owner_staff_id=v["owner_staff_id"],
         owner_name=v["owner_name"],
         priority="HIGH",
-        notes=v["notes"] or f"Cycle count for {target_desc}",
+        notes=v["notes"] or desc,
     )
 
 
@@ -926,8 +918,12 @@ def validate_quarantine_or_disposal(
         raise ValueError(f"Unknown batch '{batch_id}'.")
     if batch["warehouse_id"] != managed_warehouse_id:
         raise ValueError(f"Batch '{batch_id}' is outside managed warehouse {managed_warehouse_id}.")
-    if qty > int(batch["on_hand_qty"]):
-        raise ValueError(f"Requested qty {qty} exceeds on_hand_qty {batch['on_hand_qty']} for batch '{batch_id}'.")
+    unreserved = int(batch["on_hand_qty"]) - int(batch["reserved_qty"])
+    if qty > unreserved:
+        raise ValueError(
+            f"Requested qty {qty} exceeds unreserved available stock {unreserved} "
+            f"(on_hand {batch['on_hand_qty']}, reserved {batch['reserved_qty']}) for batch '{batch_id}'."
+        )
     return {
         "batch_id": batch_id,
         "sku_id": batch["sku_id"],

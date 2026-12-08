@@ -7,9 +7,10 @@
 | `GET /health` | — | `{"status": "ok"}` | Readiness check |
 | `POST /agent/chat` | `{"thread_id": str, "message": str}` | `{"thread_id", "status": "completed" \| "awaiting_approval", "answer", "pending_approval"}` | Run Coordinator + specialist turn |
 | `POST /hitl` | `{"thread_id": str, "approved": bool}` | `{"thread_id", "status", "answer", "pending_approval"}` | Resume paused HITL interrupt |
-| `GET /audit/tasks` | `?limit=25` | `list[TaskRow]` | Inspect persisted tasks |
-| `GET /audit/logs` | `?limit=25` | `list[AuditLogRow]` | Inspect read/approved/rejected/failed audit logs |
-| `GET /audit/summary` | `?limit=10` | `{"stock_requests", "dock_appointments", "tickets", "notifications"}` | Inspect all other persisted records |
+| `GET /audit/tasks` | `?limit=50` | `list[TaskRow]` | Inspect persisted tasks |
+| `GET /audit/logs` | `?limit=50` | `list[AuditLogRow]` | Inspect read/approved/rejected/failed audit logs |
+| `GET /audit/summary` | `?limit=50` | `{"tasks", "stock_requests", "dock_appointments", "gr_discrepancies", "shipments", "tickets", "notifications", "audit_logs"}` | Inspect all persisted records and audit trail |
+| `GET /audit/warehouse` | — | `{"warehouse_id", "reference_date", "skus", "bins", "deliveries", "outbound_orders", "staff", "today_shifts"}` | Live WH-01 snapshot for UI KPIs and Explorer |
 
 ---
 
@@ -29,6 +30,9 @@ All 10 tools execute via `execute_guarded_read` (`AUTO_READ` audit log) and retu
 | `08` | `get_picking_efficiency` | `lookback_days=14, reference_date?` | `units_per_labour_hour`, `pick_accuracy_pct`, `exact_order_accuracy_pct`, `operator_breakdown[]` |
 | `09` | `get_shift_workload_balance` | `reference_date?: str` | `flagged_shifts[]`, `shifts[]` (`capacity_hours`, `assigned_hours`, `utilization_pct`, `balance_status`) |
 | `10` | `get_daily_priorities` | `reference_date?: str` | `priority_count`, `priorities[]` (`severity`, `rank_score`, `category`, `summary`, `recommended_action`) |
+| `Lookup` | `list_warehouse_staff` | — | Active `staff[]` (`staff_id`, `name`, `role`) and `today_shifts[]` |
+| `Lookup` | `lookup_persisted_records_and_audit` | `reference_id?: str, limit=15` | Lookup any `TASK/TKT/REQ/APT/DSC/SHP/NTF` ID + recent `audit_logs[]` |
+| `Lookup` | `list_skus_and_bins` | — | All `skus[]`, stock balances, and `bins[]` across `WH-01`/`WH-02` |
 
 ---
 

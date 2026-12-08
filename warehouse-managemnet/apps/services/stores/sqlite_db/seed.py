@@ -153,18 +153,21 @@ def seed_database(db_path: Path | None = None, reference_today: date | None = No
             batches,
         )
 
-        # 6. 8 Staff members
+        # 6. 8 Staff members with explicit availability status
         staff_rows = [
-            ("STF-01", "Ravi Kumar", "OPERATOR", 1),
-            ("STF-02", "Anita Sharma", "OPERATOR", 1),
-            ("STF-03", "Vikram Patel", "OPERATOR", 1),
-            ("STF-04", "Meera Nair", "QC_INSPECTOR", 1),
-            ("STF-05", "Arjun Verma", "OPERATOR", 1),
-            ("STF-06", "Priya Iyer", "SUPERVISOR", 1),
-            ("STF-07", "Karan Singh", "MAINTENANCE", 1),
-            ("STF-08", "Neha Joshi", "OPERATOR", 1),
+            ("STF-01", "Ravi Kumar", "OPERATOR", 1, "AVAILABLE"),
+            ("STF-02", "Anita Sharma", "OPERATOR", 1, "AVAILABLE"),
+            ("STF-03", "Vikram Patel", "OPERATOR", 1, "AVAILABLE"),
+            ("STF-04", "Meera Nair", "QC_INSPECTOR", 1, "AVAILABLE"),
+            ("STF-05", "Arjun Verma", "OPERATOR", 1, "AVAILABLE"),
+            ("STF-06", "Priya Iyer", "SUPERVISOR", 1, "AVAILABLE"),
+            ("STF-07", "Karan Singh", "MAINTENANCE", 1, "AVAILABLE"),
+            ("STF-08", "Neha Joshi", "OPERATOR", 1, "AVAILABLE"),
         ]
-        conn.executemany("INSERT INTO staff (staff_id, name, role, active) VALUES (?, ?, ?, ?);", staff_rows)
+        conn.executemany(
+            "INSERT INTO staff (staff_id, name, role, active, availability) VALUES (?, ?, ?, ?, ?);",
+            staff_rows,
+        )
 
         # 7. 16 days of daily volume targets, purchase orders, deliveries, outbound orders, pick logs & shipments
         fast_skus = [
@@ -260,13 +263,49 @@ def seed_database(db_path: Path | None = None, reference_today: date | None = No
             ],
         )
 
-        # Sample open task
+        # Sample open task with description & due_date
         now_iso = datetime.combine(today, datetime.min.time()).isoformat()
         conn.execute(
             """INSERT INTO tasks
-               (task_id, task_type, ref_id, sku_id, source_bin_id, dest_bin_id, qty, owner_staff_id, priority, status, notes, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);""",
-            ("TASK-000", "CYCLE_COUNT", "CNT-002", "SKU-18", "BIN-PK-03", None, None, "STF-04", "HIGH", "OPEN", "Initial seeded discrepancy check", now_iso, now_iso),
+               (task_id, task_type, ref_id, sku_id, source_bin_id, dest_bin_id, qty, description,
+                owner_staff_id, priority, due_date, status, notes, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);""",
+            (
+                "TASK-000",
+                "CYCLE_COUNT",
+                "CNT-002",
+                "SKU-18",
+                "BIN-PK-03",
+                None,
+                None,
+                "Verify stock count discrepancy CNT-002 for SKU-18 in BIN-PK-03",
+                "STF-04",
+                "HIGH",
+                today_str,
+                "OPEN",
+                "Initial seeded discrepancy check",
+                now_iso,
+                now_iso,
+            ),
         )
 
     return {"skus": len(sku_rows), "staff": len(staff_rows), "bins": len(bins_data), "warehouses": 2}
+
+
+def ensure_database_current(db_path: Path | None = None) -> None:
+    """Initialize schema and seed (or roll forward when unpinned demo dates cross midnight)."""
+    settings = get_settings()
+    target_db = db_path or settings.resolved_db_path
+    today = settings.effective_today
+    if not target_db.exists():
+        seed_database(db_path=target_db, reference_today=today)
+        return
+
+    init_schema(target_db)
+    with get_db_connection(target_db) as conn:
+        sku_cnt = conn.execute("SELECT COUNT(*) FROM skus;").fetchone()[0]
+        max_date = conn.execute("SELECT MAX(target_date) FROM daily_volume_targets;").fetchone()[0]
+
+    # When DEMO_TODAY is not pinned and calendar date advances past the seeded horizon, re-seed for today.
+    if sku_cnt == 0 or (not settings.demo_today and max_date != today.isoformat()):
+        seed_database(db_path=target_db, reference_today=today)

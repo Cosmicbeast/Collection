@@ -8,6 +8,7 @@ from datetime import date, datetime
 from typing import Any
 from uuid import uuid4
 
+from apps.helpers.config import get_settings
 from apps.services.mock_systems.common import resolve_staff_member
 from apps.services.mock_systems.erp_oms import (
     query_at_risk_outbound_orders,
@@ -151,6 +152,26 @@ def query_daily_priorities(
             }
         )
 
+    overdue_tasks = conn.execute(
+        """
+        SELECT task_id, task_type, description, priority, due_date
+        FROM tasks
+        WHERE status != 'CLOSED' AND due_date IS NOT NULL AND due_date < ?;
+        """,
+        (target_date.isoformat(),),
+    ).fetchall()
+    for ot in overdue_tasks:
+        priorities.append(
+            {
+                "severity": "HIGH",
+                "rank_score": 82,
+                "category": "OVERDUE_TASK",
+                "reference_id": ot["task_id"],
+                "summary": f"Overdue task {ot['task_id']} ({ot['task_type']}, due {ot['due_date']}): {ot['description']}",
+                "recommended_action": "Update, reassign, or escalate overdue task.",
+            }
+        )
+
     priorities.sort(key=lambda x: x["rank_score"], reverse=True)
     return {
         "warehouse_id": warehouse_id,
@@ -167,6 +188,8 @@ def validate_maintenance_safety_ticket(
     description: str,
     priority: str = "HIGH",
     owner: str | None = None,
+    due_date: str | None = None,
+    notes: str = "",
     managed_warehouse_id: str = "WH-01",
 ) -> dict[str, Any]:
     """Validate Activity 28 (maintenance or safety ticket in WH-01)."""
@@ -185,12 +208,17 @@ def validate_maintenance_safety_ticket(
     if "WH-02" in zone_or_equipment.upper() or "BIN-WH2" in zone_or_equipment.upper():
         raise ValueError(f"Location '{zone_or_equipment}' is outside managed warehouse {managed_warehouse_id}.")
 
-    staff_member = resolve_staff_member(conn, owner) if owner and owner.strip() else None
+    staff_member = (
+        resolve_staff_member(conn, owner, require_available=True) if owner and owner.strip() else None
+    )
+    resolved_due = due_date.strip()[:10] if due_date and due_date.strip() else get_settings().effective_today.isoformat()
     return {
         "category": cat,
         "zone_or_equipment": zone_or_equipment.strip(),
         "priority": prio,
         "description": description.strip(),
+        "due_date": resolved_due,
+        "notes": notes.strip(),
         "owner_staff_id": staff_member["staff_id"] if staff_member else None,
         "owner_name": staff_member["name"] if staff_member else "Unassigned",
     }
@@ -203,6 +231,8 @@ def raise_maintenance_safety_ticket(
     description: str,
     priority: str = "HIGH",
     owner: str | None = None,
+    due_date: str | None = None,
+    notes: str = "",
     managed_warehouse_id: str = "WH-01",
 ) -> dict[str, Any]:
     """Persist Activity 28 maintenance or safety ticket."""
@@ -213,24 +243,43 @@ def raise_maintenance_safety_ticket(
         description=description,
         priority=priority,
         owner=owner,
+        due_date=due_date,
+        notes=notes,
         managed_warehouse_id=managed_warehouse_id,
     )
     ticket_id = f"TKT-{uuid4().hex[:6].upper()}"
     now_iso = datetime.now().isoformat(timespec="seconds")
     conn.execute(
         """
-        INSERT INTO tickets (ticket_id, category, zone_or_equipment, priority, description, owner_staff_id, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+        INSERT INTO tickets (
+            ticket_id, category, zone_or_equipment, priority, description,
+            owner_staff_id, due_date, status, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """,
-        (ticket_id, v["category"], v["zone_or_equipment"], v["priority"], v["description"], v["owner_staff_id"], "OPEN", now_iso),
+        (
+            ticket_id,
+            v["category"],
+            v["zone_or_equipment"],
+            v["priority"],
+            v["description"],
+            v["owner_staff_id"],
+            v["due_date"],
+            "OPEN",
+            v["notes"],
+            now_iso,
+            now_iso,
+        ),
     )
     return {
         "reference_id": ticket_id,
         "category": v["category"],
         "zone_or_equipment": v["zone_or_equipment"],
         "priority": v["priority"],
+        "description": v["description"],
+        "due_date": v["due_date"],
         "owner_staff_id": v["owner_staff_id"],
         "status": "OPEN",
+        "notes": v["notes"],
         "created_at": now_iso,
     }
 
@@ -241,6 +290,7 @@ def validate_task_or_ticket_update(
     status: str,
     notes: str,
     owner: str | None = None,
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Validate Activity 29 (update, close, or escalate an existing task or ticket)."""
     target_status = status.strip().upper()
@@ -250,18 +300,32 @@ def validate_task_or_ticket_update(
         raise ValueError("notes are required when updating, closing, or escalating a task/ticket.")
 
     rid = ref_id.strip().upper()
-    task = conn.execute("SELECT task_id, status, owner_staff_id FROM tasks WHERE UPPER(task_id) = ?;", (rid,)).fetchone()
-    ticket = None if task else conn.execute("SELECT ticket_id, status, owner_staff_id FROM tickets WHERE UPPER(ticket_id) = ?;", (rid,)).fetchone()
+    task = conn.execute(
+        "SELECT task_id, status, owner_staff_id, due_date FROM tasks WHERE UPPER(task_id) = ?;",
+        (rid,),
+    ).fetchone()
+    ticket = (
+        None
+        if task
+        else conn.execute(
+            "SELECT ticket_id, status, owner_staff_id, due_date FROM tickets WHERE UPPER(ticket_id) = ?;",
+            (rid,),
+        ).fetchone()
+    )
     if not task and not ticket:
         raise ValueError(f"Unknown task or ticket ID '{ref_id}'.")
 
-    staff_member = resolve_staff_member(conn, owner) if owner and owner.strip() else None
+    staff_member = (
+        resolve_staff_member(conn, owner, require_available=True) if owner and owner.strip() else None
+    )
     existing = task or ticket
+    resolved_due = due_date.strip()[:10] if due_date and due_date.strip() else existing["due_date"]
     return {
         "ref_id": existing["task_id"] if task else existing["ticket_id"],
         "record_type": "TASK" if task else "TICKET",
         "old_status": existing["status"],
         "new_status": target_status,
+        "due_date": resolved_due,
         "owner_staff_id": staff_member["staff_id"] if staff_member else existing["owner_staff_id"],
         "owner_name": staff_member["name"] if staff_member else None,
         "notes": notes.strip(),
@@ -274,25 +338,29 @@ def update_task_or_ticket(
     status: str,
     notes: str,
     owner: str | None = None,
+    due_date: str | None = None,
 ) -> dict[str, Any]:
-    """Persist Activity 29 status, notes, and owner update."""
-    v = validate_task_or_ticket_update(conn, ref_id=ref_id, status=status, notes=notes, owner=owner)
+    """Persist Activity 29 status, notes, due_date, and owner update cleanly without overwriting descriptions."""
+    v = validate_task_or_ticket_update(
+        conn, ref_id=ref_id, status=status, notes=notes, owner=owner, due_date=due_date
+    )
     now_iso = datetime.now().isoformat(timespec="seconds")
     if v["record_type"] == "TASK":
         conn.execute(
-            "UPDATE tasks SET status = ?, owner_staff_id = ?, notes = ?, updated_at = ? WHERE task_id = ?;",
-            (v["new_status"], v["owner_staff_id"], v["notes"], now_iso, v["ref_id"]),
+            "UPDATE tasks SET status = ?, owner_staff_id = ?, notes = ?, due_date = ?, updated_at = ? WHERE task_id = ?;",
+            (v["new_status"], v["owner_staff_id"], v["notes"], v["due_date"], now_iso, v["ref_id"]),
         )
     else:
         conn.execute(
-            "UPDATE tickets SET status = ?, owner_staff_id = ?, description = description || ' | ' || ? WHERE ticket_id = ?;",
-            (v["new_status"], v["owner_staff_id"], v["notes"], v["ref_id"]),
+            "UPDATE tickets SET status = ?, owner_staff_id = ?, notes = ?, due_date = ?, updated_at = ? WHERE ticket_id = ?;",
+            (v["new_status"], v["owner_staff_id"], v["notes"], v["due_date"], now_iso, v["ref_id"]),
         )
     return {
         "reference_id": v["ref_id"],
         "record_type": v["record_type"],
         "old_status": v["old_status"],
         "status": v["new_status"],
+        "due_date": v["due_date"],
         "owner_staff_id": v["owner_staff_id"],
         "notes": v["notes"],
         "updated_at": now_iso,
@@ -368,18 +436,29 @@ def send_daily_summary(
 
 
 def query_staff_and_shifts_list(conn: sqlite3.Connection, target_date: date) -> dict[str, Any]:
-    """Return all active warehouse staff/operators and their scheduled shifts for target_date."""
+    """Return all active warehouse staff/operators with availability, workload, and shifts for target_date."""
     staff_rows = [
         dict(r)
         for r in conn.execute(
-            "SELECT staff_id, name, role, active FROM staff ORDER BY staff_id ASC;"
+            """
+            SELECT st.staff_id, st.name, st.role, st.active, st.availability,
+                   sh.shift_id AS today_shift_id,
+                   sh.shift_name AS today_shift,
+                   sh.assigned_hours AS today_assigned_hours,
+                   sh.capacity_hours AS today_capacity_hours,
+                   sh.status AS today_shift_status
+            FROM staff st
+            LEFT JOIN shifts sh ON sh.staff_id = st.staff_id AND sh.shift_date = ?
+            ORDER BY st.staff_id ASC;
+            """,
+            (target_date.isoformat(),),
         ).fetchall()
     ]
     shift_rows = [
         dict(r)
         for r in conn.execute(
             """
-            SELECT sh.shift_id, sh.staff_id, st.name AS staff_name, st.role,
+            SELECT sh.shift_id, sh.staff_id, st.name AS staff_name, st.role, st.availability,
                    sh.shift_date, sh.shift_name, sh.capacity_hours, sh.assigned_hours, sh.status
             FROM shifts sh
             JOIN staff st ON st.staff_id = sh.staff_id
@@ -432,8 +511,9 @@ def query_persisted_records_and_audit(
             dict(r)
             for r in conn.execute(
                 """
-                SELECT t.task_id, t.task_type, t.status, t.sku_id, s.name AS sku_name,
-                       t.qty, t.owner_staff_id, st.name AS owner_name, t.priority, t.created_at
+                SELECT t.task_id, t.task_type, t.description, t.status, t.priority, t.due_date,
+                       t.sku_id, s.name AS sku_name, t.qty, t.owner_staff_id, st.name AS owner_name,
+                       t.notes, t.created_at, t.updated_at
                 FROM tasks t
                 LEFT JOIN skus s ON s.sku_id = t.sku_id
                 LEFT JOIN staff st ON st.staff_id = t.owner_staff_id
@@ -446,8 +526,9 @@ def query_persisted_records_and_audit(
             dict(r)
             for r in conn.execute(
                 """
-                SELECT tk.ticket_id, tk.category, tk.zone_or_equipment, tk.priority, tk.status,
-                       tk.owner_staff_id, st.name AS owner_name, tk.created_at
+                SELECT tk.ticket_id, tk.category, tk.zone_or_equipment, tk.priority, tk.description,
+                       tk.due_date, tk.status, tk.notes, tk.owner_staff_id, st.name AS owner_name,
+                       tk.created_at, tk.updated_at
                 FROM tickets tk
                 LEFT JOIN staff st ON st.staff_id = tk.owner_staff_id
                 ORDER BY tk.created_at DESC LIMIT ?;
@@ -503,3 +584,66 @@ def query_skus_and_bins_overview(conn: sqlite3.Connection, warehouse_id: str = "
         ).fetchall()
     ]
     return {"warehouse_id": warehouse_id, "skus_count": len(skus), "skus": skus, "bins": bins}
+
+
+def query_orders_batches_and_logs(conn: sqlite3.Connection, limit: int = 25) -> dict[str, Any]:
+    """Return Purchase Orders, Inventory Batches, Stock Counts, and Pick Logs (labour hours) across ERP/WMS."""
+    purchase_orders = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT po.po_id, po.sku_id, s.name AS sku_name, po.ordered_qty, s.unit, po.due_date, po.status
+            FROM purchase_orders po
+            JOIN skus s ON s.sku_id = po.sku_id
+            ORDER BY po.due_date DESC LIMIT ?;
+            """,
+            (limit,),
+        ).fetchall()
+    ]
+    inventory_batches = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT ib.batch_id, ib.sku_id, s.name AS sku_name, ib.bin_id, b.warehouse_id, b.zone,
+                   ib.on_hand_qty, ib.reserved_qty, (ib.on_hand_qty - ib.reserved_qty) AS available_qty,
+                   ib.received_date, ib.expiry_date, ib.qc_status
+            FROM inventory_batches ib
+            JOIN skus s ON s.sku_id = ib.sku_id
+            JOIN bins b ON b.bin_id = ib.bin_id
+            ORDER BY ib.expiry_date IS NULL, ib.expiry_date ASC, ib.batch_id ASC;
+            """
+        ).fetchall()
+    ]
+    stock_counts = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT sc.count_id, sc.sku_id, s.name AS sku_name, sc.bin_id,
+                   sc.expected_qty, sc.counted_qty, (sc.counted_qty - sc.expected_qty) AS variance,
+                   sc.counted_at, sc.verified
+            FROM stock_counts sc
+            JOIN skus s ON s.sku_id = sc.sku_id
+            ORDER BY sc.counted_at DESC;
+            """
+        ).fetchall()
+    ]
+    pick_logs = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT pl.pick_id, pl.order_id, oo.sku_id, pl.staff_id, st.name AS staff_name,
+                   pl.picked_qty, pl.expected_qty, pl.labour_hours, pl.picked_at
+            FROM pick_logs pl
+            JOIN outbound_orders oo ON oo.order_id = pl.order_id
+            JOIN staff st ON st.staff_id = pl.staff_id
+            ORDER BY pl.picked_at DESC LIMIT ?;
+            """,
+            (limit,),
+        ).fetchall()
+    ]
+    return {
+        "purchase_orders": purchase_orders,
+        "inventory_batches": inventory_batches,
+        "stock_counts": stock_counts,
+        "pick_logs": pick_logs,
+    }

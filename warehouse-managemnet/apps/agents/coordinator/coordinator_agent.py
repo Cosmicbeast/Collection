@@ -30,9 +30,12 @@ def _build_coordinator_messages(system_prompt: str, history: list[BaseMessage]) 
         projected.append(
             HumanMessage(
                 content=(
-                    "Review the conversation and specialist output above. "
-                    "If all requested work is done, set next_agent='end', final_answer=true, "
-                    "and summarize the exact findings or reference ID in `answer`."
+                    "Review the conversation and EVERY part of the manager's latest request above. "
+                    "If the manager also requested an operational action (create/assign/schedule/raise/update/send) "
+                    "that has not yet been handled by execution_agent, DO NOT finish yet — set "
+                    "next_agent='execution_agent' and final_answer=false. "
+                    "Only if ALL parts of the request are finished (or a specialist asked a clarifying question), "
+                    "set next_agent='end', final_answer=true, and combine the findings and reference ID in `answer`."
                 )
             )
         )

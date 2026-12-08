@@ -1,6 +1,6 @@
-# Project Folder Structure Blueprint — Warehouse Manager Copilot
+# Project Folder Structure — Warehouse Manager Copilot
 
-> **Status**: Blueprint (Design Only — No application code until blueprint is approved)  
+> **Status**: Implemented & Verified  
 > **Reference**: Adapted from `0xAgamy/enterprise_agent_platform` (`apps/`, `frontend/`, `demo/`, `pyproject.toml`), omitting Qdrant/RAG, Postgres/Alembic, Docker, and FastMCP while adding required `tests/` and `docs/`.
 
 ---
@@ -9,12 +9,13 @@
 
 ```mermaid
 flowchart TD
-    Root["project1/"] --> Apps["apps/"]
+    Root["warehouse-managemnet/"] --> Apps["apps/"]
     Root --> Frontend["frontend/"]
     Root --> Tests["tests/"]
     Root --> Docs["docs/"]
     Root --> Demo["demo/"]
-    Root --> PyProject["pyproject.toml & requirements.txt"]
+    Root --> Study["study_notes/"]
+    Root --> PyProject["pyproject.toml & uv.lock"]
     Root --> EnvEx[".env.example"]
     Root --> GitIgnore[".gitignore"]
     Root --> Readme["README.md"]
@@ -34,7 +35,8 @@ flowchart TD
     Agents --> Tools["tools/"]
 
     Tools --> Guard["guardrails.py"]
-    Tools --> InsTools["insights_tools.py (01-10)"]
+    Tools --> ExecReg["execution_registry.py"]
+    Tools --> InsTools["insights_tools.py (01-10 + lookups)"]
     Tools --> InbTools["inbound_tools.py (11-14)"]
     Tools --> InvTools["inventory_tools.py (15-20)"]
     Tools --> OutTools["outbound_tools.py (21-26)"]
@@ -46,17 +48,19 @@ flowchart TD
     API --> APIModels["models/schema.py"]
 
     Helpers --> Config["config.py"]
+    Helpers --> LlmClient["llm_client.py"]
     Helpers --> PromptMgmt["prompt_management.py"]
 
     Services --> Stores["stores/sqlite_db/ (database.py, schema.sql, seed.py)"]
-    Services --> Mocks["mock_systems/ (erp_oms.py, wms.py, tms_hr.py, service_desk.py)"]
+    Services --> Mocks["mock_systems/ (common.py, erp_oms.py, wms.py, tms_hr.py, service_desk.py)"]
 
-    Frontend --> FApp["app.py (Streamlit Chat + Approve/Reject UI)"]
+    Frontend --> FApp["app.py (Streamlit Control Center + Audit Explorer)"]
     Frontend --> FCore["core/config.py"]
 
-    Tests --> TIns["test_insights.py (01-10)"]
-    Tests --> TExe["test_execution.py (11-30)"]
-    Tests --> TSafe["test_safety_gates.py (missing, reject, error, duplicate)"]
+    Tests --> TSlice["test_slice1.py (Slice 1 + guardrails + API)"]
+    Tests --> TIns["test_insights.py (01-10 + lookups)"]
+    Tests --> TExe["test_execution_all.py (11-30 + HITL + failures + compound)"]
+    Tests --> TUi["test_ui.py (Streamlit AppTest)"]
 ```
 
 ---

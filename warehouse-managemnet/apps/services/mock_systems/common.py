@@ -8,20 +8,31 @@ from typing import Any
 from uuid import uuid4
 
 
-def resolve_staff_member(conn: sqlite3.Connection, owner_query: str) -> dict[str, Any]:
+from apps.helpers.config import get_settings
+
+
+def resolve_staff_member(
+    conn: sqlite3.Connection,
+    owner_query: str,
+    require_available: bool = False,
+) -> dict[str, Any]:
     """Resolve an active staff member by exact ID or unambiguous name match."""
     q = owner_query.strip()
     row = conn.execute(
-        "SELECT staff_id, name, role, active FROM staff WHERE UPPER(staff_id) = UPPER(?);",
+        "SELECT staff_id, name, role, active, availability FROM staff WHERE UPPER(staff_id) = UPPER(?);",
         (q,),
     ).fetchone()
     if row:
         if not row["active"]:
             raise ValueError(f"Staff member {row['staff_id']} ({row['name']}) is inactive.")
+        if require_available and row["availability"] != "AVAILABLE":
+            raise ValueError(
+                f"Staff member {row['staff_id']} ({row['name']}) is not available (status: {row['availability']})."
+            )
         return dict(row)
 
     matches = conn.execute(
-        "SELECT staff_id, name, role, active FROM staff WHERE LOWER(name) LIKE LOWER(?) AND active = 1;",
+        "SELECT staff_id, name, role, active, availability FROM staff WHERE LOWER(name) LIKE LOWER(?) AND active = 1;",
         (f"%{q}%",),
     ).fetchall()
     if not matches:
@@ -29,7 +40,35 @@ def resolve_staff_member(conn: sqlite3.Connection, owner_query: str) -> dict[str
     if len(matches) > 1:
         names = ", ".join(f"{m['name']} ({m['staff_id']})" for m in matches)
         raise ValueError(f"Ambiguous staff name '{owner_query}'. Matches: {names}")
-    return dict(matches[0])
+    member = dict(matches[0])
+    if require_available and member["availability"] != "AVAILABLE":
+        raise ValueError(
+            f"Staff member {member['staff_id']} ({member['name']}) is not available (status: {member['availability']})."
+        )
+    return member
+
+
+def assert_staff_not_overloaded(
+    conn: sqlite3.Connection,
+    staff_id: str,
+    reference_date: str | None = None,
+) -> None:
+    """Reject shift coverage/reassignment if the operator is already overloaded on reference_date."""
+    target_date = reference_date or get_settings().effective_today.isoformat()
+    row = conn.execute(
+        """
+        SELECT shift_id, shift_name, capacity_hours, assigned_hours, status
+        FROM shifts
+        WHERE staff_id = ? AND shift_date = ?
+        LIMIT 1;
+        """,
+        (staff_id, target_date),
+    ).fetchone()
+    if row and (row["status"] == "OVERLOADED" or float(row["assigned_hours"]) >= float(row["capacity_hours"])):
+        raise ValueError(
+            f"Staff member '{staff_id}' is already overloaded on {row['shift_name']} shift ({target_date}: "
+            f"{row['assigned_hours']}h / {row['capacity_hours']}h capacity)."
+        )
 
 
 def assert_sku_exists(conn: sqlite3.Connection, sku_id: str) -> dict[str, Any]:
@@ -103,6 +142,8 @@ def insert_task(
     owner_staff_id: str,
     owner_name: str,
     priority: str = "NORMAL",
+    description: str = "",
+    due_date: str | None = None,
     ref_id: str | None = None,
     sku_id: str | None = None,
     source_bin_id: str | None = None,
@@ -113,12 +154,14 @@ def insert_task(
     """Persist a new task row and return a uniform reference dict."""
     task_id = f"TASK-{uuid4().hex[:6].upper()}"
     now_iso = datetime.now().isoformat(timespec="seconds")
+    resolved_due = due_date.strip()[:10] if due_date and due_date.strip() else get_settings().effective_today.isoformat()
+    resolved_desc = description.strip() or notes.strip() or f"{task_type.replace('_', ' ').title()} task"
     conn.execute(
         """
         INSERT INTO tasks (
             task_id, task_type, ref_id, sku_id, source_bin_id, dest_bin_id,
-            qty, owner_staff_id, priority, status, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            qty, description, owner_staff_id, priority, due_date, status, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """,
         (
             task_id,
@@ -128,8 +171,10 @@ def insert_task(
             source_bin_id,
             dest_bin_id,
             qty,
+            resolved_desc,
             owner_staff_id,
             priority,
+            resolved_due,
             "OPEN",
             notes,
             now_iso,
@@ -140,6 +185,8 @@ def insert_task(
         "reference_id": task_id,
         "task_type": task_type,
         "status": "OPEN",
+        "description": resolved_desc,
+        "due_date": resolved_due,
         "ref_id": ref_id,
         "sku_id": sku_id,
         "source_bin_id": source_bin_id,
@@ -201,6 +248,28 @@ def insert_stock_request(
         "reason": reason,
         "created_at": now_iso,
     }
+
+
+def assert_no_duplicate_dock_booking(
+    conn: sqlite3.Connection,
+    *,
+    ref_type: str,
+    ref_id: str,
+) -> None:
+    """Prevent double-booking a second active dock slot for the same delivery or outbound shipment."""
+    existing = conn.execute(
+        """
+        SELECT appointment_id, dock_id, slot_start, slot_end
+        FROM dock_appointments
+        WHERE ref_type = ? AND ref_id = ? AND status = 'SCHEDULED';
+        """,
+        (ref_type, ref_id),
+    ).fetchone()
+    if existing:
+        raise ValueError(
+            f"{ref_type} '{ref_id}' already has an active dock booking {existing['appointment_id']} "
+            f"at {existing['dock_id']} ({existing['slot_start']} to {existing['slot_end']})."
+        )
 
 
 def validate_dock_slot(

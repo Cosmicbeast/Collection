@@ -50,4 +50,12 @@ def project_messages_for_specialist(
             else:
                 projected.append(HumanMessage(content=f"[Earlier Tool Result]: {msg.content}"))
 
+    # Gemini 3.x rejects requests ending with an AIMessage (no model prefilling).
+    if not projected or not isinstance(projected[-1], (HumanMessage, ToolMessage)):
+        projected.append(
+            HumanMessage(
+                content="Proceed with your assigned step for the manager's latest request based on the context above."
+            )
+        )
+
     return projected

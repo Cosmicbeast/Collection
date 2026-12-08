@@ -3,7 +3,7 @@
 ## 1. Automated Test Execution Summary
 
 - **Command**: `uv run pytest -v`
-- **Observed Result**: **25 passed in 6.60s** across 3 test suites (`tests/test_slice1.py`, `tests/test_insights.py`, `tests/test_execution_all.py`) using isolated SQLite databases and deterministic stub LLMs for offline reproducibility.
+- **Observed Result**: **28 passed in 8.36s** across 4 test suites (`tests/test_slice1.py`, `tests/test_insights.py`, `tests/test_execution_all.py`, `tests/test_ui.py`) using isolated SQLite databases, deterministic stub LLMs, and headless Streamlit `AppTest` (including all 30 activities, compound Coordinator combining, WH-01/WH-02 scope, lookup tools, and `/audit/warehouse`).
 - **Live End-to-End Gemini Verification (`gemini-3.5-flash-lite` on `http://127.0.0.1:8000`)**:
   - `POST /agent/chat` (`Activity 05` — *"Which storage zones are nearly full?"*) → `200 OK` (`Z-RES` at `89.38%`, `715/800` units).
   - `POST /agent/chat` (`Activity 10` — *"What should I address first today?"*) → `200 OK` (exact `2026-12-08` overdue inbound, at-risk outbound, OOS SKU names).
@@ -34,7 +34,7 @@
 | `17` Assign cycle-count task | `test_15_to_20_inventory_actions_and_wh02_transfer_scope` | **PASSED** |
 | `18` Raise stock adjustment request | `test_15_to_20_inventory_actions_and_wh02_transfer_scope` (incl. unverified block) | **PASSED** |
 | `19` Request quarantine/disposal | `test_15_to_20_inventory_actions_and_wh02_transfer_scope` | **PASSED** |
-| `20` Create stock transfer request | `test_15_to_20_inventory_actions_and_wh02_transfer_scope` (WH-02 dest OK, WH-02 source blocked) | **PASSED** |
+| `20` Create stock transfer request | `test_15_to_20_inventory_actions_and_wh02_transfer_scope` (WH-01 bin-to-bin OK, WH-02 dest OK, WH-02 source blocked) | **PASSED** |
 | `21` Create outbound picking task | `test_21_to_26_outbound_actions` (OOS `ORD-RISK-1` blocked, `ORD-RISK-2` created) | **PASSED** |
 | `22` Reprioritize outbound order | `test_21_to_26_outbound_actions` | **PASSED** |
 | `23` Assign packing & verification task | `test_21_to_26_outbound_actions` | **PASSED** |
@@ -56,3 +56,5 @@
 | **Denied Approval** | Business tables (`tasks`, `tickets`) stay unchanged; `audit_logs` records `REJECTED`; chat history stays valid | `test_full_graph_insight_missing_reject_and_approve`, `test_hitl_universal_gate_reject_duplicate_and_tool_failure` |
 | **Tool Failure** | `SIMULATE_TOOL_FAILURE=true` returns `status="ERROR", persisted=False`, logs `FAILED`, never claims success | `test_guardrails_idempotency_and_simulated_failure`, `test_hitl_universal_gate_reject_duplicate_and_tool_failure` |
 | **Duplicate Request** | Replaying the same `idempotency_key` returns cached Reference ID (`idempotent_replay=True`) with `1` DB row | `test_guardrails_idempotency_and_simulated_failure` |
+| **Compound Multi-Agent** | Coordinator routes to `InsightsAgent` then `ExecutionAgent`, pauses for HITL, and combines both outputs on approval | `test_coordinator_combines_insights_and_execution_in_one_request` |
+| **Control Center UI** | Streamlit `AppTest` renders upgraded Chat + HITL card + Warehouse & Audit Explorer with `0` exceptions | `test_streamlit_ui_renders_cleanly_offline` |

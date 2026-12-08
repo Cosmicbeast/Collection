@@ -152,7 +152,20 @@ def test_15_to_20_inventory_actions_and_wh02_transfer_scope(isolated_exec_db: tu
     )
     assert r19["request_type"] == "QUARANTINE"
 
-    # 20: Stock transfer to WH-02 allowed; sourcing from WH-02 blocked
+    # 20: Stock transfer within WH-01 (bin-to-bin) AND to WH-02 allowed; sourcing from WH-02 blocked
+    r20_wh1 = create_stock_transfer_tool.invoke(
+        {
+            "sku_id": "SKU-02",
+            "qty": 10,
+            "source_bin_id": "BIN-RES-01",
+            "dest_warehouse_id": "WH-01",
+            "dest_bin_id": "BIN-PK-02",
+            "reason": "Internal WH-01 bin balancing",
+        }
+    )
+    assert r20_wh1["request_type"] == "TRANSFER"
+    assert r20_wh1["dest_warehouse_id"] == "WH-01"
+
     r20 = create_stock_transfer_tool.invoke(
         {
             "sku_id": "SKU-02",
@@ -178,7 +191,7 @@ def test_15_to_20_inventory_actions_and_wh02_transfer_scope(isolated_exec_db: tu
         )
 
     with get_db_connection(db_path) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM stock_requests;").fetchone()[0] == 3
+        assert conn.execute("SELECT COUNT(*) FROM stock_requests;").fetchone()[0] == 4
 
 
 def test_21_to_26_outbound_actions(isolated_exec_db: tuple[Path, Path]) -> None:
@@ -194,6 +207,8 @@ def test_21_to_26_outbound_actions(isolated_exec_db: tuple[Path, Path]) -> None:
     # 22: Reprioritize order
     r22 = reprioritize_order_tool.invoke({"order_id": "ORD-RISK-1", "priority": "URGENT", "reason": "VIP customer"})
     assert r22["priority"] == "URGENT"
+    assert r22["status"] == "REPRIORITIZED"
+    assert r22["order_status"] == "PENDING"
 
     # 23: Packing task
     r23 = assign_packing_task_tool.invoke({"order_id": "ORD-RISK-2", "owner": "Neha"})
@@ -232,10 +247,14 @@ def test_21_to_26_outbound_actions(isolated_exec_db: tuple[Path, Path]) -> None:
 def test_27_to_30_ops_desk_and_summary(isolated_exec_db: tuple[Path, Path]) -> None:
     db_path, _ = isolated_exec_db
 
-    # 27: Shift coverage
+    # 27: Shift coverage (by shift_id AND by shift_name)
     r27 = reassign_or_cover_shift_tool.invoke({"owner": "Neha", "shift_id": "SHF-A1", "notes": "Cover peak afternoon"})
     assert r27["reference_id"].startswith("TASK-")
     assert r27["action"] == "SHIFT_COVERAGE_ASSIGNED"
+
+    r27_by_name = reassign_or_cover_shift_tool.invoke({"owner": "Ravi", "shift_id": "NIGHT", "notes": "Cover night shift"})
+    assert r27_by_name["shift_id"] == "SHF-N1"
+    assert r27_by_name["action"] == "SHIFT_COVERAGE_ASSIGNED"
 
     # 28: Maintenance/safety ticket
     r28 = raise_maintenance_safety_ticket_tool.invoke(
@@ -369,3 +388,95 @@ def test_audit_summary_endpoint(isolated_exec_db: tuple[Path, Path]) -> None:
     assert wh["warehouse_id"] == "WH-01"
     assert len(wh["skus"]) == 20
     assert len(wh["staff"]) == 8
+
+
+def test_coordinator_combines_insights_and_execution_in_one_request(
+    isolated_exec_db: tuple[Path, Path],
+) -> None:
+    """Verify compound Insights + Execution flow routes both specialists and combines results via Coordinator."""
+    db_path, cp_path = isolated_exec_db
+
+    class CompoundStubLLM(BaseChatModel):
+        @property
+        def _llm_type(self) -> str:
+            return "compound-stub"
+
+        def _generate(self, messages: list[BaseMessage], stop: list[str] | None = None, **kwargs: Any) -> ChatResult:
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="stub"))])
+
+        def with_structured_output(self, schema: Any, **kwargs: Any):
+            def _route(messages: list[BaseMessage]) -> CoordinatorResponse:
+                texts = [str(m.content) for m in messages]
+                has_insight = any("INSIGHT_DONE:" in t for t in texts)
+                has_exec = any("EXEC_DONE:" in t for t in texts)
+                plan = [
+                    {"agent": "insights_agent", "task": "Check low picking bins"},
+                    {"agent": "execution_agent", "task": "Replenish SKU-02"},
+                ]
+                if not has_insight:
+                    return CoordinatorResponse(next_agent="insights_agent", plan=plan, final_answer=False)
+                if not has_exec:
+                    return CoordinatorResponse(next_agent="execution_agent", plan=plan, final_answer=False)
+                insight_line = next(t for t in texts if "INSIGHT_DONE:" in t)
+                exec_line = next(t for t in texts if "EXEC_DONE:" in t)
+                return CoordinatorResponse(
+                    next_agent="end",
+                    plan=plan,
+                    final_answer=True,
+                    answer=f"COMBINED | {insight_line} | {exec_line}",
+                )
+
+            return RunnableLambda(_route)
+
+        def bind_tools(self, tools: Any, **kwargs: Any):
+            tool_names = {t.name for t in tools}
+
+            def _resp(messages: list[BaseMessage]) -> AIMessage:
+                last = messages[-1]
+                if "get_low_or_oos_skus" in tool_names:
+                    if isinstance(last, ToolMessage):
+                        data = json.loads(str(last.content))
+                        return AIMessage(content=f"INSIGHT_DONE: {data['low_picking_bins_count']} low picking bins")
+                    return AIMessage(
+                        content="",
+                        tool_calls=[{"id": "call_c_ins", "name": "get_low_or_oos_skus", "args": {}}],
+                    )
+                if "create_replenishment_task_tool" in tool_names:
+                    if isinstance(last, ToolMessage):
+                        data = json.loads(str(last.content))
+                        return AIMessage(content=f"EXEC_DONE: {data['reference_id']} ({data['status']})")
+                    return AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "id": "call_c_exe",
+                                "name": "create_replenishment_task_tool",
+                                "args": {
+                                    "sku_id": "SKU-02",
+                                    "qty": 15,
+                                    "source_bin_id": "BIN-RES-01",
+                                    "dest_bin_id": "BIN-PK-02",
+                                    "owner": "Ravi",
+                                },
+                            }
+                        ],
+                    )
+                return AIMessage(content="unused")
+
+            return RunnableLambda(_resp)
+
+    graph = WarehouseCopilotGraph(llm=CompoundStubLLM(), checkpoint_db_path=cp_path)
+    try:
+        res1 = graph.chat("compound-1", "Check low bins and replenish 15 units of SKU-02 for Ravi")
+        assert res1["status"] == "awaiting_approval"
+
+        res2 = graph.resume_hitl("compound-1", approved=True)
+        assert res2["status"] == "completed"
+        assert "COMBINED |" in res2["answer"]
+        assert "INSIGHT_DONE:" in res2["answer"]
+        assert "EXEC_DONE: TASK-" in res2["answer"]
+
+        with get_db_connection(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM tasks WHERE task_type = 'REPLENISHMENT';").fetchone()[0] == 1
+    finally:
+        graph.close()

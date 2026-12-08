@@ -21,7 +21,7 @@ def create_chat_model(settings: Settings | None = None) -> BaseChatModel:
             model=cfg.llm_model,
             google_api_key=cfg.gemini_api_key,
             timeout=60,
-            max_retries=2,
+            max_retries=4,
             **extra_kwargs,
         )
 
