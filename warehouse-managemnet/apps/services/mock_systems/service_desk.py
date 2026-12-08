@@ -365,3 +365,141 @@ def send_daily_summary(
         "sent_at": now_iso,
         "metrics": v["metrics"],
     }
+
+
+def query_staff_and_shifts_list(conn: sqlite3.Connection, target_date: date) -> dict[str, Any]:
+    """Return all active warehouse staff/operators and their scheduled shifts for target_date."""
+    staff_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT staff_id, name, role, active FROM staff ORDER BY staff_id ASC;"
+        ).fetchall()
+    ]
+    shift_rows = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT sh.shift_id, sh.staff_id, st.name AS staff_name, st.role,
+                   sh.shift_date, sh.shift_name, sh.capacity_hours, sh.assigned_hours, sh.status
+            FROM shifts sh
+            JOIN staff st ON st.staff_id = sh.staff_id
+            WHERE sh.shift_date = ?
+            ORDER BY sh.shift_name, st.staff_id;
+            """,
+            (target_date.isoformat(),),
+        ).fetchall()
+    ]
+    return {
+        "reference_date": target_date.isoformat(),
+        "staff_count": len(staff_rows),
+        "staff": staff_rows,
+        "today_shifts": shift_rows,
+    }
+
+
+def query_persisted_records_and_audit(
+    conn: sqlite3.Connection,
+    reference_id: str | None = None,
+    limit: int = 15,
+) -> dict[str, Any]:
+    """Look up a specific reference ID (TASK/TKT/REQ/APT/DSC/SHP/NTF) or return recent persisted records & audit logs."""
+    if reference_id and reference_id.strip():
+        rid = reference_id.strip().upper()
+        lookups = [
+            ("task", "SELECT t.*, st.name AS owner_name FROM tasks t LEFT JOIN staff st ON st.staff_id = t.owner_staff_id WHERE UPPER(t.task_id) = ?;"),
+            ("ticket", "SELECT tk.*, st.name AS owner_name FROM tickets tk LEFT JOIN staff st ON st.staff_id = tk.owner_staff_id WHERE UPPER(tk.ticket_id) = ?;"),
+            ("stock_request", "SELECT * FROM stock_requests WHERE UPPER(request_id) = ?;"),
+            ("dock_appointment", "SELECT * FROM dock_appointments WHERE UPPER(appointment_id) = ?;"),
+            ("gr_discrepancy", "SELECT * FROM gr_discrepancies WHERE UPPER(discrepancy_id) = ?;"),
+            ("shipment", "SELECT * FROM shipments WHERE UPPER(shipment_id) = ?;"),
+            ("notification", "SELECT * FROM notifications WHERE UPPER(notification_id) = ?;"),
+        ]
+        for rec_type, sql in lookups:
+            row = conn.execute(sql, (rid,)).fetchone()
+            if row:
+                audits = [
+                    dict(a)
+                    for a in conn.execute(
+                        "SELECT * FROM audit_logs WHERE UPPER(COALESCE(reference_id, '')) = ? ORDER BY created_at DESC;",
+                        (rid,),
+                    ).fetchall()
+                ]
+                return {"found": True, "record_type": rec_type, "record": dict(row), "audit_logs": audits}
+        return {"found": False, "reference_id": rid, "record": None, "audit_logs": []}
+
+    return {
+        "tasks": [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT t.task_id, t.task_type, t.status, t.sku_id, s.name AS sku_name,
+                       t.qty, t.owner_staff_id, st.name AS owner_name, t.priority, t.created_at
+                FROM tasks t
+                LEFT JOIN skus s ON s.sku_id = t.sku_id
+                LEFT JOIN staff st ON st.staff_id = t.owner_staff_id
+                ORDER BY t.created_at DESC LIMIT ?;
+                """,
+                (limit,),
+            ).fetchall()
+        ],
+        "tickets": [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT tk.ticket_id, tk.category, tk.zone_or_equipment, tk.priority, tk.status,
+                       tk.owner_staff_id, st.name AS owner_name, tk.created_at
+                FROM tickets tk
+                LEFT JOIN staff st ON st.staff_id = tk.owner_staff_id
+                ORDER BY tk.created_at DESC LIMIT ?;
+                """,
+                (limit,),
+            ).fetchall()
+        ],
+        "stock_requests": [
+            dict(r)
+            for r in conn.execute("SELECT * FROM stock_requests ORDER BY created_at DESC LIMIT ?;", (limit,)).fetchall()
+        ],
+        "dock_appointments": [
+            dict(r)
+            for r in conn.execute("SELECT * FROM dock_appointments ORDER BY slot_start DESC LIMIT ?;", (limit,)).fetchall()
+        ],
+        "shipments": [
+            dict(r)
+            for r in conn.execute("SELECT * FROM shipments ORDER BY dispatched_at DESC LIMIT ?;", (limit,)).fetchall()
+        ],
+        "recent_audit_logs": [
+            dict(r)
+            for r in conn.execute("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ?;", (limit,)).fetchall()
+        ],
+    }
+
+
+def query_skus_and_bins_overview(conn: sqlite3.Connection, warehouse_id: str = "WH-01") -> dict[str, Any]:
+    """List SKUs, item names, minimum levels, and bin locations/stocks for warehouse lookup questions."""
+    skus = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT s.sku_id, s.name, s.min_stock_level, s.unit,
+                   COALESCE(SUM(CASE WHEN b.warehouse_id = ? AND ib.qc_status = 'PASSED'
+                                     THEN ib.on_hand_qty ELSE 0 END), 0) AS on_hand_qty,
+                   COALESCE(SUM(CASE WHEN b.warehouse_id = ? AND ib.qc_status = 'PASSED'
+                                     THEN ib.reserved_qty ELSE 0 END), 0) AS reserved_qty,
+                   COALESCE(SUM(CASE WHEN b.warehouse_id = ? AND ib.qc_status = 'PASSED'
+                                     THEN ib.on_hand_qty - ib.reserved_qty ELSE 0 END), 0) AS available_qty
+            FROM skus s
+            LEFT JOIN inventory_batches ib ON ib.sku_id = s.sku_id
+            LEFT JOIN bins b ON b.bin_id = ib.bin_id
+            GROUP BY s.sku_id, s.name, s.min_stock_level, s.unit
+            ORDER BY s.sku_id ASC;
+            """,
+            (warehouse_id, warehouse_id, warehouse_id),
+        ).fetchall()
+    ]
+    bins = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT bin_id, warehouse_id, zone, bin_type, capacity_units, occupied_units FROM bins ORDER BY warehouse_id, bin_id;"
+        ).fetchall()
+    ]
+    return {"warehouse_id": warehouse_id, "skus_count": len(skus), "skus": skus, "bins": bins}

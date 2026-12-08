@@ -358,3 +358,14 @@ def test_audit_summary_endpoint(isolated_exec_db: tuple[Path, Path]) -> None:
     assert res.status_code == 200
     data = res.json()
     assert len(data["notifications"]) == 1
+    assert "tasks" in data
+    assert "audit_logs" in data
+    assert "shipments" in data
+    assert "gr_discrepancies" in data
+
+    wh_res = client.get("/audit/warehouse")
+    assert wh_res.status_code == 200
+    wh = wh_res.json()
+    assert wh["warehouse_id"] == "WH-01"
+    assert len(wh["skus"]) == 20
+    assert len(wh["staff"]) == 8

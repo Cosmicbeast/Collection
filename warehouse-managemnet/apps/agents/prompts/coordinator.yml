@@ -5,10 +5,10 @@ coordinator_agent:
     route to the right specialist agent, and combine results clearly.
 
     Routing rules:
-    1. If the user asks a read-only question about warehouse operations—such as inbound deliveries,
-       yesterday's receiving/dispatch variance, at-risk outbound orders, low/OOS stock or picking bins,
+    1. If the user asks a read-only question about warehouse operations or wants to inspect/verify records—such as
+       inbound deliveries, yesterday's receiving/dispatch variance, at-risk outbound orders, low/OOS stock or picking bins,
        zone capacity, ageing/slow-moving/expiring stock, stock-count discrepancies, picking efficiency,
-       shift staffing/workload, or today's top priorities -> set next_agent="insights_agent", final_answer=false.
+       shift staffing/workload, today's top priorities, staff/users/operators, SKUs/bins, or existing tasks/tickets/requests/audit logs -> set next_agent="insights_agent", final_answer=false.
     2. If the user asks to perform an action (create/assign/schedule/update/record/request) -> set next_agent="execution_agent", final_answer=false.
     3. If the specialist has already completed all requested steps in the conversation above and returned the final data/result -> set next_agent="end", final_answer=true, and present the complete, accurate answer (preserving all dates, figures, SKU names, IDs, and recommendations) in `answer`.
     4. If the user's message is just a greeting or asks what you can do -> set next_agent="end", final_answer=true, and answer concisely.

@@ -13,7 +13,12 @@ from apps.services.mock_systems.erp_oms import (
     query_at_risk_outbound_orders,
     query_yesterday_volume_variance,
 )
-from apps.services.mock_systems.service_desk import query_daily_priorities
+from apps.services.mock_systems.service_desk import (
+    query_daily_priorities,
+    query_persisted_records_and_audit,
+    query_skus_and_bins_overview,
+    query_staff_and_shifts_list,
+)
 from apps.services.mock_systems.tms_hr import (
     query_inbound_deliveries_due_today,
     query_shift_workload_balance,
@@ -196,6 +201,42 @@ def get_daily_priorities(reference_date: str | None = None) -> dict[str, Any]:
     )
 
 
+@tool
+def list_warehouse_staff(reference_date: str | None = None) -> dict[str, Any]:
+    """List all warehouse staff/operators/users with their IDs, names, roles, and scheduled shifts."""
+    settings = get_settings()
+    target = _resolve_date(reference_date)
+    return execute_guarded_read(
+        tool_name="list_warehouse_staff",
+        agent_name="insights_agent",
+        payload={"warehouse_id": settings.managed_warehouse_id, "reference_date": target.isoformat()},
+        fn=lambda conn: query_staff_and_shifts_list(conn, target_date=target),
+    )
+
+
+@tool
+def lookup_persisted_records_and_audit(reference_id: str | None = None, limit: int = 15) -> dict[str, Any]:
+    """Verify a created task/ticket/request/dock/shipment ID exists or list recent persisted tasks, requests, tickets, and audit logs."""
+    return execute_guarded_read(
+        tool_name="lookup_persisted_records_and_audit",
+        agent_name="insights_agent",
+        payload={"reference_id": reference_id, "limit": limit},
+        fn=lambda conn: query_persisted_records_and_audit(conn, reference_id=reference_id, limit=limit),
+    )
+
+
+@tool
+def list_skus_and_bins() -> dict[str, Any]:
+    """List all SKUs (with item names, stock levels, min thresholds) and warehouse bins."""
+    settings = get_settings()
+    return execute_guarded_read(
+        tool_name="list_skus_and_bins",
+        agent_name="insights_agent",
+        payload={"warehouse_id": settings.managed_warehouse_id},
+        fn=lambda conn: query_skus_and_bins_overview(conn, warehouse_id=settings.managed_warehouse_id),
+    )
+
+
 INSIGHTS_TOOLS = [
     get_inbound_deliveries_status,
     get_yesterday_volume_variance,
@@ -207,4 +248,7 @@ INSIGHTS_TOOLS = [
     get_picking_efficiency,
     get_shift_workload_balance,
     get_daily_priorities,
+    list_warehouse_staff,
+    lookup_persisted_records_and_audit,
+    list_skus_and_bins,
 ]

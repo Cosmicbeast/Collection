@@ -27,6 +27,9 @@ from apps.agents.tools.insights_tools import (
     get_stock_count_discrepancies,
     get_yesterday_volume_variance,
     get_zone_capacity_utilization,
+    list_skus_and_bins,
+    list_warehouse_staff,
+    lookup_persisted_records_and_audit,
 )
 from apps.helpers.config import get_settings
 from apps.services.stores.sqlite_db.database import get_db_connection
@@ -51,7 +54,23 @@ def seeded_insights_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple
 
 
 def test_all_10_insight_tools_registered() -> None:
-    assert len(INSIGHTS_TOOLS) == 10
+    assert len(INSIGHTS_TOOLS) == 13
+    names = {t.name for t in INSIGHTS_TOOLS}
+    assert {
+        "get_inbound_deliveries_status",
+        "get_yesterday_volume_variance",
+        "get_at_risk_outbound_orders",
+        "get_low_or_oos_skus",
+        "get_zone_capacity_utilization",
+        "get_ageing_and_expiring_stock",
+        "get_stock_count_discrepancies",
+        "get_picking_efficiency",
+        "get_shift_workload_balance",
+        "get_daily_priorities",
+        "list_warehouse_staff",
+        "lookup_persisted_records_and_audit",
+        "list_skus_and_bins",
+    } == names
 
 
 def test_01_inbound_deliveries_due_or_overdue_today(seeded_insights_db: tuple[Path, Path]) -> None:
@@ -159,6 +178,20 @@ def test_10_daily_priorities_and_audit_logs(seeded_insights_db: tuple[Path, Path
             "SELECT COUNT(*) FROM audit_logs WHERE decision = 'AUTO_READ' AND tool_name = 'get_daily_priorities';"
         ).fetchone()[0]
     assert audit_count == 1
+
+
+def test_lookup_staff_records_and_skus(seeded_insights_db: tuple[Path, Path]) -> None:
+    staff_res = list_warehouse_staff.invoke({})
+    assert staff_res["staff_count"] == 8
+    assert any(s["name"] == "Ravi Kumar" for s in staff_res["staff"])
+
+    rec_res = lookup_persisted_records_and_audit.invoke({"reference_id": "TASK-000"})
+    assert rec_res["found"] is True
+    assert rec_res["record"]["owner_name"] == "Meera Nair"
+
+    inv_res = list_skus_and_bins.invoke({})
+    assert inv_res["skus_count"] == 20
+    assert len(inv_res["bins"]) == 11
 
 
 class MultiInsightStubLLM(BaseChatModel):
