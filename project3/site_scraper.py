@@ -31,13 +31,15 @@ from playwright.sync_api import sync_playwright
 
 # Runs inside the page: walks the DOM and returns structured Markdown + link list.
 EXTRACT_JS = r"""
-(rootSelector) => {
+(opts) => {
+  const rootSelector = opts.root, exclude = opts.exclude || [];
   const root = document.querySelector(rootSelector) || document.querySelector('main') ||
                document.querySelector('article') || document.body;
   const links = [];
   const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','SVG','IFRAME','TEMPLATE']);
 
   const visible = (el) => {
+    if (exclude.some(sel => el.matches(sel))) return false;   // skipped sections
     const s = getComputedStyle(el);
     return s.display !== 'none' && s.visibility !== 'hidden';
   };
@@ -118,10 +120,52 @@ def pause(lo, hi):
     time.sleep(random.uniform(lo, hi))
 
 
-def slow_scroll(page):
+# Runs in the page: finds text blocks currently on screen that haven't been reported yet,
+# outlines them in yellow so you can see what is being "read", and returns their text.
+LIVE_JS = r"""
+(opts) => {
+  const rootSelector = opts.root, exclude = opts.exclude || [];
+  const root = document.querySelector(rootSelector) || document.querySelector('main') ||
+               document.querySelector('article') || document.body;
+  window.__seen = window.__seen || new WeakSet();
+  const out = [];
+  const vh = window.innerHeight;
+  root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,pre,td,th,blockquote').forEach(el => {
+    if (window.__seen.has(el)) return;
+    if (exclude.some(sel => el.closest(sel))) return;          // skipped sections
+    const r = el.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > vh || r.height === 0) return;
+    if (el.closest('pre') && el.tagName !== 'PRE') return;
+    const text = el.innerText.trim();
+    if (!text) return;
+    window.__seen.add(el);
+    el.style.outline = '2px solid gold';
+    el.style.background = 'rgba(255,215,0,0.15)';
+    const links = [...el.querySelectorAll('a[href]')].map(a => a.href);
+    out.push({tag: el.tagName.toLowerCase(), text, links});
+  });
+  return out;
+}
+"""
+
+
+def report_live(page, opts, logfile):
+    for item in page.evaluate(LIVE_JS, opts):
+        line = f"[{item['tag']}] {item['text'][:300]}"
+        if item["links"]:
+            line += "  -> " + ", ".join(item["links"][:3])
+        print("   " + line)
+        if logfile:
+            logfile.write(line + "\n")
+            logfile.flush()
+
+
+def slow_scroll(page, live_selector=None, logfile=None):
     """Scroll down in small, irregular steps with reading pauses so lazy content loads."""
     last_height = -1
     stalls = 0
+    if live_selector:
+        report_live(page, live_selector, logfile)
     while stalls < 3:
         height = page.evaluate("document.documentElement.scrollHeight")
         y = page.evaluate("window.scrollY + window.innerHeight")
@@ -135,6 +179,8 @@ def slow_scroll(page):
         step = random.randint(250, 550)
         page.mouse.wheel(0, step)
         pause(0.8, 2.5)  # "reading" time
+        if live_selector:
+            report_live(page, live_selector, logfile)
         if random.random() < 0.15:
             page.mouse.wheel(0, -random.randint(80, 200))  # occasional scroll back up
             pause(0.5, 1.2)
@@ -179,15 +225,21 @@ def main():
     ap.add_argument("--start", help="Start page used to discover section links")
     ap.add_argument("--nav-selector", default="nav a", help="CSS selector for section links")
     ap.add_argument("--content-selector", default="main", help="CSS selector of the main content area")
+    ap.add_argument("--exclude", nargs="*", default=[".scenario"],
+                    help="CSS selectors of sections to skip entirely (default: .scenario, the interactive step-through widget)")
     ap.add_argument("--max-pages", type=int, default=25)
     ap.add_argument("--out", default="scraped")
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--ignore-robots", action="store_true")
+    ap.add_argument("--live", action="store_true",
+                    help="Highlight text in the browser as it is read and print it to the terminal / live.log")
     args = ap.parse_args()
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     results = []
+    logfile = open(out / "live.log", "w", encoding="utf-8") if args.live else None
+    opts = {"root": args.content_selector, "exclude": args.exclude}
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=args.headless)
@@ -210,9 +262,11 @@ def main():
             except Exception:
                 page.goto(url, wait_until="domcontentloaded", timeout=60000)
             pause(2, 4)                                         # glance at the page first
-            slow_scroll(page)                                   # 3. read slowly, load all content
+            if logfile:
+                logfile.write(f"\n===== {url} =====\n")
+            slow_scroll(page, opts if args.live else None, logfile)  # 3. read slowly
             title = page.title() or url
-            data = page.evaluate(EXTRACT_JS, args.content_selector)
+            data = page.evaluate(EXTRACT_JS, opts)
 
             md = f"# {title}\n\nSource: {url}\n\n---\n\n{data['markdown']}\n"
             (out / f"{i:02d}_{slug(title)}.md").write_text(md, encoding="utf-8")  # 4. save w/ structure
@@ -221,6 +275,8 @@ def main():
 
         browser.close()
 
+    if logfile:
+        logfile.close()
     (out / "all_pages.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"Done. Saved {len(results)} page(s) to {out.resolve()}")
 
