@@ -1,0 +1,19 @@
+# Chromium / Playwright persistent session & cache (contains cookies/tokens/logs)
+browser_profile/
+
+# Scratch test scrapes & error logs
+scraped_test/
+errors.log
+
+# Python & environment artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+.pytest_cache/
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
